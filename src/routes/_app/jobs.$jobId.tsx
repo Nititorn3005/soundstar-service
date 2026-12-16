@@ -5,10 +5,12 @@ import {
   ArrowRightLeft,
   Camera,
   Check,
+  ChevronDown,
   Copy,
   FilePlus2,
   FileSearch,
   FileText,
+  MoreHorizontal,
   PackageMinus,
   Pencil,
   PhoneCall,
@@ -346,6 +348,28 @@ function JobView({ job }: { job: RepairJob }) {
   const [returningPartIdx, setReturningPartIdx] = React.useState<number | null>(null)
   const [printMode, setPrintMode] = React.useState<'FIELD' | 'QUOTE'>('FIELD')
 
+  // State สำหรับเมนู Dropdown แบบรวม
+  const [openMenu, setOpenMenu] = React.useState<'ACTION' | 'PRINT' | null>(null)
+  const menuContainerRef = React.useRef<HTMLDivElement>(null)
+
+  React.useEffect(() => {
+    if (!openMenu) return
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
+        setOpenMenu(null)
+      }
+    }
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null)
+    }
+    document.addEventListener('mousedown', handleOutsideClick)
+    document.addEventListener('keydown', handleEsc)
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick)
+      document.removeEventListener('keydown', handleEsc)
+    }
+  }, [openMenu])
+
   // ข้อมูลใบเสนอราคา (Quotation)
   const [quoteLines, setQuoteLines] = React.useState<QuoteLineItem[]>([])
   const [quoteVat, setQuoteVat] = React.useState(false)
@@ -364,6 +388,7 @@ function JobView({ job }: { job: RepairJob }) {
   const warrantyMatches = React.useMemo(() => findWarrantyMatches(job, jobs), [job, jobs])
 
   const openQuoteDialog = () => {
+    setOpenMenu(null)
     if (quoteLines.length === 0) {
       const fromParts: QuoteLineItem[] = job.parts.map((p, idx) => {
         const inv = inventory.find((x) => x.id === p.partId)
@@ -407,6 +432,7 @@ function JobView({ job }: { job: RepairJob }) {
         ]
 
   const handlePrintField = () => {
+    setOpenMenu(null)
     setPrintMode('FIELD')
     setTimeout(() => {
       window.print()
@@ -422,6 +448,7 @@ function JobView({ job }: { job: RepairJob }) {
   }
 
   const handleCopyTechLine = async () => {
+    setOpenMenu(null)
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://soundstar-service-01.netlify.app'
     const jobUrl = `${origin}/jobs/${job.id}`
     const techText = job.technicianId ? profileName(job.technicianId) : 'รอมอบหมายช่าง'
@@ -895,7 +922,7 @@ function JobView({ job }: { job: RepairJob }) {
           </div>
         )}
 
-        <div className="ticket-edge relative mb-4 overflow-hidden rounded-2xl bg-sidebar p-4 text-sidebar-accent-foreground sm:p-5">
+        <div className="ticket-edge relative mb-4 overflow-visible rounded-2xl bg-sidebar p-4 text-sidebar-accent-foreground sm:p-5">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <p className="font-ticket text-xl font-bold tracking-wide text-sidebar-primary">{job.jobNo}</p>
@@ -924,34 +951,134 @@ function JobView({ job }: { job: RepairJob }) {
               </span>
             </div>
           </div>
-          <div className="no-print mt-4 flex flex-wrap gap-2">
+
+          {/* ==================== แถบปุ่มคำสั่งแบบรวมเมนู ==================== */}
+          <div ref={menuContainerRef} className="no-print mt-4 flex flex-wrap items-center gap-2">
             {next.length > 0 && (canWork || role === 'FRONT') ? (
-              <Button onClick={() => setStatusOpen(true)} className="bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/90">
-                <ArrowRightLeft /> เปลี่ยนสถานะ
+              <Button
+                onClick={() => {
+                  setOpenMenu(null)
+                  setStatusOpen(true)
+                }}
+                className="bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/90"
+              >
+                <ArrowRightLeft className="mr-1.5 size-4" /> เปลี่ยนสถานะ
               </Button>
             ) : null}
-            {canWork && !closed && (
-              <Button variant="secondary" onClick={() => setPartOpen(true)}>
-                <PackageMinus /> เบิกอะไหล่
+
+            {/* เมนู 1: การดำเนินการ (เบิกอะไหล่ / โทรติดตาม / ส่ง LINE) */}
+            <div className="relative">
+              <Button
+                type="button"
+                variant="secondary"
+                aria-expanded={openMenu === 'ACTION'}
+                aria-haspopup="menu"
+                onClick={() => setOpenMenu((prev) => (prev === 'ACTION' ? null : 'ACTION'))}
+              >
+                {copiedLine ? (
+                  <Check className="mr-1.5 size-4 text-emerald-600" />
+                ) : (
+                  <MoreHorizontal className="mr-1.5 size-4" />
+                )}
+                {copiedLine ? 'คัดลอกแจ้งช่างแล้ว!' : 'การดำเนินการ'}
+                <ChevronDown className={cn('ml-1.5 size-4 transition-transform', openMenu === 'ACTION' && 'rotate-180')} />
               </Button>
-            )}
-            <Button variant="secondary" onClick={() => setCallLogOpen(true)}>
-              <PhoneCall className="size-4 mr-1" /> บันทึกการโทรติดตาม
-            </Button>
-            <Button
-              type="button"
-              onClick={handleCopyTechLine}
-              className="bg-[#06C755] text-white hover:bg-[#05b34c]"
-            >
-              {copiedLine ? <Check className="size-4 mr-1" /> : <Copy className="size-4 mr-1" />}
-              {copiedLine ? 'คัดลอกแล้ว!' : 'คัดลอกแจ้งช่างใน LINE'}
-            </Button>
-            <Button variant="secondary" onClick={handlePrintField}>
-              <Wrench className="size-4 mr-1" /> พิมพ์ใบช่างออกหน้างาน
-            </Button>
-            <Button variant="secondary" onClick={openQuoteDialog}>
-              <FileText className="size-4 mr-1" /> พิมพ์ใบเสนอราคา
-            </Button>
+
+              {openMenu === 'ACTION' && (
+                <div
+                  role="menu"
+                  className="absolute left-0 z-40 mt-1.5 w-60 origin-top-left rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"
+                >
+                  {canWork && !closed && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenu(null)
+                        setPartOpen(true)
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-muted"
+                    >
+                      <PackageMinus className="size-4 text-primary" />
+                      <span>เบิกอะไหล่</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenMenu(null)
+                      setCallLogOpen(true)
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-muted"
+                  >
+                    <PhoneCall className="size-4 text-blue-600" />
+                    <span>บันทึกการโทรติดตาม</span>
+                  </button>
+
+                  <div className="my-1 border-t border-border" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handleCopyTechLine}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#059b43] transition-colors hover:bg-emerald-50"
+                  >
+                    {copiedLine ? <Check className="size-4" /> : <Copy className="size-4" />}
+                    <span>{copiedLine ? 'คัดลอกข้อความแล้ว!' : 'คัดลอกแจ้งช่างใน LINE'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* เมนู 2: พิมพ์เอกสาร (ใบช่างออกหน้างาน / ใบเสนอราคา) */}
+            <div className="relative">
+              <Button
+                type="button"
+                variant="secondary"
+                aria-expanded={openMenu === 'PRINT'}
+                aria-haspopup="menu"
+                onClick={() => setOpenMenu((prev) => (prev === 'PRINT' ? null : 'PRINT'))}
+              >
+                <Printer className="mr-1.5 size-4" />
+                พิมพ์เอกสาร
+                <ChevronDown className={cn('ml-1.5 size-4 transition-transform', openMenu === 'PRINT' && 'rotate-180')} />
+              </Button>
+
+              {openMenu === 'PRINT' && (
+                <div
+                  role="menu"
+                  className="absolute left-0 z-40 mt-1.5 w-60 origin-top-left rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={handlePrintField}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-muted"
+                  >
+                    <Wrench className="size-4 text-primary" />
+                    <div>
+                      <p className="font-semibold">พิมพ์ใบช่างออกหน้างาน</p>
+                      <p className="text-[10px] text-muted-foreground">ฟอร์มบันทึกซ่อม + ตารางอะไหล่ (A4)</p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={openQuoteDialog}
+                    className="mt-0.5 flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-muted"
+                  >
+                    <FileText className="size-4 text-amber-600" />
+                    <div>
+                      <p className="font-semibold">พิมพ์ใบเสนอราคาซ่อม</p>
+                      <p className="text-[10px] text-muted-foreground">ประเมินราคา + ช่องเซ็นอนุมัติ (A4)</p>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
