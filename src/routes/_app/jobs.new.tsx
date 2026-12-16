@@ -70,6 +70,21 @@ interface WarrantyMatch {
 
 type Errors = Partial<Record<'customerName' | 'phone' | 'address' | 'items' | 'photos', string>>
 
+function getAllJobSerials(job: RepairJob): string[] {
+  const serials = new Set<string>()
+  if (job.serialNo && job.serialNo.trim() && job.serialNo.trim() !== '-') {
+    serials.add(job.serialNo.trim().toLowerCase())
+  }
+  const rawItems = (job as RepairJob & { items?: Array<Record<string, unknown>> }).items
+  if (Array.isArray(rawItems)) {
+    for (const it of rawItems) {
+      const sn = String(it.serialNo ?? it.serialNumber ?? '').trim()
+      if (sn && sn !== '-') serials.add(sn.toLowerCase())
+    }
+  }
+  return Array.from(serials)
+}
+
 function getCompletedTimestamp(job: RepairJob): string | null {
   if (job.status !== 'COMPLETED') return null
   if (Array.isArray(job.history)) {
@@ -230,10 +245,10 @@ function NewJob() {
       if (!warrantyInfo) continue
 
       const jPhone = j.phone.replace(/[-\s]/g, '')
-      const jSn = (j.serialNo || '').trim().toLowerCase()
+      const jobSerials = getAllJobSerials(j)
 
       const phoneMatched = cleanPhone.length >= 9 && jPhone === cleanPhone
-      const snMatched = Boolean(jSn && jSn !== '-' && serialNeedles.some((sn) => jSn === sn || jSn.includes(sn)))
+      const snMatched = jobSerials.some((jSn) => serialNeedles.some((sn) => jSn === sn || jSn.includes(sn)))
 
       if (!phoneMatched && !snMatched) continue
 
@@ -330,7 +345,6 @@ function NewJob() {
     }
   }, [])
 
-  // ดึงข้อมูลลูกค้าอัตโนมัติเมื่อกด "สร้างใบงานใหม่ (ลูกค้ารายนี้)" มาจากหน้าใบงานเดิม
   const prefilledJobIdRef = React.useRef<string | null>(null)
   React.useEffect(() => {
     if (!fromJobId || prefilledJobIdRef.current === fromJobId || jobs.length === 0) return
@@ -879,7 +893,7 @@ function NewJob() {
                 const snNeedle = (item.serialNumber || '').trim().toLowerCase()
                 const snHistory =
                   snNeedle.length >= 4
-                    ? jobs.filter((j) => (j.serialNo || '').toLowerCase().includes(snNeedle))
+                    ? jobs.filter((j) => getAllJobSerials(j).some((s) => s.includes(snNeedle)))
                     : []
 
                 return (
