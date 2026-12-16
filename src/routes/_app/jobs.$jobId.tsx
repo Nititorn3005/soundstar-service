@@ -18,9 +18,11 @@ import {
   Printer,
   RotateCcw,
   Save,
+  ScanBarcode,
   ShieldCheck,
   Trash2,
   Wrench,
+  X,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { EmptyState, Field, JobNo, Panel, StatusBadge } from '@/components/app/shell'
@@ -372,6 +374,7 @@ function JobView({ job }: { job: RepairJob }) {
 
   // ข้อมูลใบเสนอราคา (Quotation)
   const [quoteLines, setQuoteLines] = React.useState<QuoteLineItem[]>([])
+  const [quoteStockPartId, setQuoteStockPartId] = React.useState('')
   const [quoteVat, setQuoteVat] = React.useState(false)
   const [quoteValidDays, setQuoteValidDays] = React.useState(15)
   const [quoteNote, setQuoteNote] = React.useState(
@@ -392,13 +395,18 @@ function JobView({ job }: { job: RepairJob }) {
     if (quoteLines.length === 0) {
       const fromParts: QuoteLineItem[] = job.parts.map((p, idx) => {
         const inv = inventory.find((x) => x.id === p.partId)
-        const baseCost = Number((inv as { cost?: number } | undefined)?.cost ?? 0)
+        const basePrice = Number(
+          (inv as { price?: number; sellPrice?: number; cost?: number } | undefined)?.price ??
+            (inv as { price?: number; sellPrice?: number; cost?: number } | undefined)?.sellPrice ??
+            (inv as { price?: number; sellPrice?: number; cost?: number } | undefined)?.cost ??
+            0,
+        )
         return {
           id: `part-${idx}-${Date.now()}`,
           description: inv ? `${inv.name} (${inv.code})` : 'ค่าอะไหล่',
           qty: p.qty,
           unit: inv?.unit || 'ชิ้น',
-          unitPrice: baseCost > 0 ? baseCost : 0,
+          unitPrice: basePrice > 0 ? basePrice : 0,
         }
       })
       const serviceRow: QuoteLineItem = {
@@ -411,6 +419,33 @@ function JobView({ job }: { job: RepairJob }) {
       setQuoteLines([...fromParts, serviceRow])
     }
     setQuoteOpen(true)
+  }
+
+  const handleAddStockToQuote = () => {
+    if (!quoteStockPartId) {
+      toast.error('กรุณาเลือกอะไหล่จากสต๊อกก่อน')
+      return
+    }
+    const inv = inventory.find((x) => x.id === quoteStockPartId)
+    if (!inv) return
+    const unitPrice = Number(
+      (inv as { price?: number; sellPrice?: number; cost?: number }).price ??
+        (inv as { price?: number; sellPrice?: number; cost?: number }).sellPrice ??
+        (inv as { price?: number; sellPrice?: number; cost?: number }).cost ??
+        0,
+    )
+    setQuoteLines((prev) => [
+      ...prev,
+      {
+        id: `stock-${inv.id}-${Date.now()}`,
+        description: `${inv.name} (${inv.code})`,
+        qty: 1,
+        unit: inv.unit || 'ชิ้น',
+        unitPrice: unitPrice > 0 ? unitPrice : 0,
+      },
+    ])
+    setQuoteStockPartId('')
+    toast.success(`เพิ่ม "${inv.name}" ลงในใบเสนอราคาแล้ว`)
   }
 
   const quoteSubtotal = quoteLines.reduce((sum, l) => sum + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0), 0)
@@ -1279,6 +1314,44 @@ function JobView({ job }: { job: RepairJob }) {
           </DialogHeader>
 
           <div className="grid gap-3">
+            {/* แถบเลือกอะไหล่จากสต๊อกเข้าใบเสนอราคา */}
+            <div className="rounded-xl border border-primary/25 bg-primary/5 p-3">
+              <p className="mb-1.5 text-xs font-bold text-primary">ดึงรายการอะไหล่จากสต๊อกเข้าใบเสนอราคา</p>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <select
+                  aria-label="เลือกอะไหล่จากสต๊อก"
+                  className="native-select flex-1 bg-background text-xs"
+                  value={quoteStockPartId}
+                  onChange={(e) => setQuoteStockPartId(e.target.value)}
+                >
+                  <option value="">— เลือกอะไหล่จากสต๊อก ({inventory.length} รายการ) —</option>
+                  {inventory.map((inv) => {
+                    const p = Number(
+                      (inv as { price?: number; sellPrice?: number; cost?: number }).price ??
+                        (inv as { price?: number; sellPrice?: number; cost?: number }).sellPrice ??
+                        (inv as { price?: number; sellPrice?: number; cost?: number }).cost ??
+                        0,
+                    )
+                    return (
+                      <option key={inv.id} value={inv.id}>
+                        {inv.code} · {inv.name} (คงเหลือ {inv.onHand} {inv.unit}
+                        {p > 0 ? ` · ${fmtMoney(p)} บ.` : ''})
+                      </option>
+                    )
+                  })}
+                </select>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleAddStockToQuote}
+                  disabled={!quoteStockPartId}
+                  className="h-10 shrink-0 text-xs"
+                >
+                  <Plus className="mr-1 size-3.5" /> เพิ่มจากสต๊อก
+                </Button>
+              </div>
+            </div>
+
             <div className="flex items-center justify-between">
               <p className="text-xs font-bold text-foreground">รายการประเมินราคา ({quoteLines.length} รายการ)</p>
               <Button
@@ -1293,7 +1366,7 @@ function JobView({ job }: { job: RepairJob }) {
                   ])
                 }
               >
-                <Plus className="mr-1 size-3.5" /> เพิ่มรายการ
+                <Plus className="mr-1 size-3.5" /> เพิ่มรายการพิมพ์เอง
               </Button>
             </div>
 
@@ -1738,6 +1811,163 @@ function AssignPanel({ job }: { job: RepairJob }) {
   )
 }
 
+/* ==================== Modal สแกนบาร์โค้ดผ่านกล้อง ==================== */
+function BarcodeScannerDialog({
+  open,
+  onOpenChange,
+  onDetected,
+}: {
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  onDetected: (code: string) => void
+}) {
+  const videoRef = React.useRef<HTMLVideoElement | null>(null)
+  const [errorMsg, setErrorMsg] = React.useState<string | null>(null)
+  const [manualCode, setManualCode] = React.useState('')
+
+  React.useEffect(() => {
+    if (!open) {
+      setErrorMsg(null)
+      setManualCode('')
+      return
+    }
+
+    let stream: MediaStream | null = null
+    let timer: number | null = null
+    let cancelled = false
+
+    const startCamera = async () => {
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          setErrorMsg('เบราว์เซอร์นี้ไม่รองรับการเปิดกล้อง สามารถใช้ปืนยิงบาร์โค้ดสแกนใส่ช่องด้านล่างได้ทันที')
+          return
+        }
+
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        })
+
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop())
+          return
+        }
+
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream
+          await videoRef.current.play().catch(() => {})
+        }
+
+        const BarcodeDetectorCtor = (
+          window as unknown as {
+            BarcodeDetector?: new (opts?: { formats?: string[] }) => {
+              detect: (source: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>
+            }
+          }
+        ).BarcodeDetector
+
+        if (!BarcodeDetectorCtor) {
+          setErrorMsg('อุปกรณ์นี้ไม่รองรับการอ่านบาร์โค้ดอัตโนมัติผ่านกล้อง กรุณาใช้ปืนยิงบาร์โค้ดหรือพิมพ์รหัสในช่องด้านล่าง')
+          return
+        }
+
+        const detector = new BarcodeDetectorCtor({
+          formats: ['code_128', 'code_39', 'code_93', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'qr_code', 'itf', 'codabar'],
+        })
+
+        timer = window.setInterval(async () => {
+          if (!videoRef.current || videoRef.current.readyState < 2) return
+          try {
+            const barcodes = await detector.detect(videoRef.current)
+            const found = barcodes.find((b) => b.rawValue && b.rawValue.trim())
+            if (found?.rawValue) {
+              const value = found.rawValue.trim()
+              if (timer) window.clearInterval(timer)
+              stream?.getTracks().forEach((t) => t.stop())
+              onDetected(value)
+              onOpenChange(false)
+            }
+          } catch {
+            // ข้ามเฟรมที่อ่านไม่สำเร็จ
+          }
+        }, 300)
+      } catch {
+        if (!cancelled) {
+          setErrorMsg('ไม่สามารถเข้าถึงกล้องได้ (กรุณาอนุญาตสิทธิ์กล้อง หรือใช้ปืนยิงบาร์โค้ดในช่องด้านล่าง)')
+        }
+      }
+    }
+
+    startCamera()
+
+    return () => {
+      cancelled = true
+      if (timer) window.clearInterval(timer)
+      if (stream) stream.getTracks().forEach((t) => t.stop())
+    }
+  }, [open, onDetected, onOpenChange])
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <ScanBarcode className="size-5 text-primary" /> สแกนบาร์โค้ด Serial No. เครื่อง
+          </DialogTitle>
+          <DialogDescription>
+            ส่องกล้องไปที่แถบบาร์โค้ดหรือ QR Code บนป้ายเนมเพลตของเครื่องซักผ้า/เครื่องใช้ไฟฟ้า
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="grid gap-3">
+          <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-border bg-black">
+            <video ref={videoRef} playsInline muted className="size-full object-cover" />
+            {!errorMsg && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <div className="h-24 w-4/5 rounded-lg border-2 border-emerald-400 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
+              </div>
+            )}
+          </div>
+
+          {errorMsg && (
+            <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              {errorMsg}
+            </p>
+          )}
+
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const val = manualCode.trim()
+              if (!val) return
+              onDetected(val)
+              onOpenChange(false)
+            }}
+          >
+            <Input
+              autoFocus
+              value={manualCode}
+              onChange={(e) => setManualCode(e.target.value)}
+              placeholder="ยิงปืนสแกนบาร์โค้ด หรือพิมพ์ S/N ที่นี่..."
+              className="font-ticket"
+            />
+            <Button type="submit" disabled={!manualCode.trim()}>
+              ใช้รหัสนี้
+            </Button>
+          </form>
+        </div>
+
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            ยกเลิก
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 interface EditableMachineItem {
   id: string
   machineType: string
@@ -1761,6 +1991,7 @@ function EditCustomerDialog({
   const [thaiDb, setThaiDb] = React.useState<ThaiAddressEntry[]>([])
   const [loadingThaiDb, setLoadingThaiDb] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
+  const [scanTargetIdx, setScanTargetIdx] = React.useState<number | null>(null)
 
   const initialParsed = React.useMemo(() => parseThaiAddress(job.address), [job.address])
   const [addressDetail, setAddressDetail] = React.useState(initialParsed.addressDetail)
@@ -1873,312 +2104,353 @@ function EditCustomerDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>แก้ไขข้อมูลลูกค้าและเครื่องซ่อม</DialogTitle>
-          <DialogDescription>
-            ปรับปรุงรายละเอียดข้อมูลลูกค้า วันนัดหมาย และเพิ่ม/แก้ไขเครื่องซ่อมสำหรับใบงาน <JobNo>{job.jobNo}</JobNo>
-          </DialogDescription>
-        </DialogHeader>
-        <form
-          className="grid gap-3"
-          onSubmit={async (e) => {
-            e.preventDefault()
-            const f = new FormData(e.currentTarget)
-            const rawAppt = String(f.get('appointmentAt') || '').trim()
-            const appointmentAt = rawAppt ? new Date(rawAppt).toISOString() : undefined
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>แก้ไขข้อมูลลูกค้าและเครื่องซ่อม</DialogTitle>
+            <DialogDescription>
+              ปรับปรุงรายละเอียดข้อมูลลูกค้า วันนัดหมาย และเพิ่ม/แก้ไขเครื่องซ่อมสำหรับใบงาน <JobNo>{job.jobNo}</JobNo>
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="grid gap-3"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              const f = new FormData(e.currentTarget)
+              const rawAppt = String(f.get('appointmentAt') || '').trim()
+              const appointmentAt = rawAppt ? new Date(rawAppt).toISOString() : undefined
 
-            const validProvince = province && province !== UNKNOWN_VALUE ? province : ''
-            const validAmphoe = amphoe && amphoe !== UNKNOWN_VALUE ? amphoe : ''
-            const validDistrict = district && district !== UNKNOWN_VALUE ? district : ''
+              const validProvince = province && province !== UNKNOWN_VALUE ? province : ''
+              const validAmphoe = amphoe && amphoe !== UNKNOWN_VALUE ? amphoe : ''
+              const validDistrict = district && district !== UNKNOWN_VALUE ? district : ''
 
-            const isBkk = validProvince === 'กรุงเทพมหานคร'
-            const subdistrictPrefix = isBkk ? 'แขวง' : 'ต.'
-            const districtPrefix = isBkk ? 'เขต' : 'อ.'
-            const provincePrefix = isBkk ? '' : 'จ.'
+              const isBkk = validProvince === 'กรุงเทพมหานคร'
+              const subdistrictPrefix = isBkk ? 'แขวง' : 'ต.'
+              const districtPrefix = isBkk ? 'เขต' : 'อ.'
+              const provincePrefix = isBkk ? '' : 'จ.'
 
-            const fullAddress = [
-              addressDetail.trim(),
-              validDistrict ? `${subdistrictPrefix}${validDistrict}` : '',
-              validAmphoe ? `${districtPrefix}${validAmphoe}` : '',
-              validProvince ? `${provincePrefix}${validProvince}` : '',
-              zipcode.trim(),
-            ]
-              .filter(Boolean)
-              .join(' ')
+              const fullAddress = [
+                addressDetail.trim(),
+                validDistrict ? `${subdistrictPrefix}${validDistrict}` : '',
+                validAmphoe ? `${districtPrefix}${validAmphoe}` : '',
+                validProvince ? `${provincePrefix}${validProvince}` : '',
+                zipcode.trim(),
+              ]
+                .filter(Boolean)
+                .join(' ')
 
-            if (!addressDetail.trim() && !validProvince) {
-              return toast.error('กรุณากรอกที่อยู่หรือสถานที่ติดตั้ง')
-            }
-
-            if (editItems.length === 0) {
-              return toast.error('ต้องมีรายการเครื่องซ่อมอย่างน้อย 1 เครื่อง')
-            }
-
-            for (let i = 0; i < editItems.length; i++) {
-              const it = editItems[i]
-              if (!it.machineType.trim() || !it.brand.trim() || !it.symptom.trim()) {
-                return toast.error(`กรุณากรอกประเภทเครื่อง ยี่ห้อ และอาการเสียของเครื่องที่ ${i + 1} ให้ครบถ้วน`)
+              if (!addressDetail.trim() && !validProvince) {
+                return toast.error('กรุณากรอกที่อยู่หรือสถานที่ติดตั้ง')
               }
-            }
 
-            const firstItem = editItems[0]
-            setSaving(true)
-            try {
-              const res = await updateJob(job.id, {
-                customerName: String(f.get('customerName')),
-                phone: String(f.get('phone')),
-                contactName: String(f.get('contactName') || ''),
-                address: fullAddress,
-                urgency: String(f.get('urgency') || job.urgency) as Urgency,
-                appointmentAt,
-                machineType: firstItem.machineType.trim(),
-                brand: firstItem.brand.trim(),
-                model: firstItem.model.trim(),
-                serialNo: firstItem.serialNo.trim(),
-                symptom: firstItem.symptom.trim(),
-                details: firstItem.details.trim(),
-                note: String(f.get('note') || ''),
-                items: editItems.map((it) => ({
-                  id: it.id,
-                  applianceType: it.machineType.trim(),
-                  brand: it.brand.trim(),
-                  model: it.model.trim(),
-                  serialNumber: it.serialNo.trim() || null,
-                  symptom: it.symptom.trim(),
-                  details: it.details.trim() || null,
-                })),
-              } as Record<string, unknown>)
-              if (!res.ok) return toast.error(res.error)
-              toast.success(`บันทึกการแก้ไขข้อมูลเรียบร้อยแล้ว (${editItems.length} เครื่อง)`)
-              onOpenChange(false)
-            } finally {
-              setSaving(false)
-            }
-          }}
-        >
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="ชื่อลูกค้า" htmlFor="customerName" required>
-              <Input id="customerName" name="customerName" defaultValue={job.customerName} required />
-            </Field>
-            <Field label="เบอร์โทรศัพท์" htmlFor="phone" required>
-              <Input id="phone" name="phone" defaultValue={job.phone} required />
-            </Field>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Field label="ผู้ติดต่อ" htmlFor="contactName">
-              <Input id="contactName" name="contactName" defaultValue={job.contactName || ''} />
-            </Field>
-            <Field label="ระดับความเร่งด่วน" htmlFor="urgency">
-              <select id="urgency" name="urgency" className="native-select" defaultValue={job.urgency}>
-                {(Object.keys(URGENCY_LABEL) as Urgency[]).map((u) => (
-                  <option key={u} value={u}>
-                    {URGENCY_LABEL[u]}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="วันที่นัดหมาย" htmlFor="appointmentAt">
-              <Input
-                id="appointmentAt"
-                name="appointmentAt"
-                type="datetime-local"
-                defaultValue={toLocalDateTimeInput(job.appointmentAt)}
-              />
-            </Field>
-          </div>
+              if (editItems.length === 0) {
+                return toast.error('ต้องมีรายการเครื่องซ่อมอย่างน้อย 1 เครื่อง')
+              }
 
-          <Field label="บ้านเลขที่ / ซอย / ถนน / ชื่อสถานที่" htmlFor="edit-addressDetail">
-            <Input
-              id="edit-addressDetail"
-              value={addressDetail}
-              onChange={(e) => setAddressDetail(e.target.value)}
-              placeholder="เช่น 123/4 หมู่ 2 ถ.เพชรเกษม"
-            />
-          </Field>
+              for (let i = 0; i < editItems.length; i++) {
+                const it = editItems[i]
+                if (!it.machineType.trim() || !it.brand.trim() || !it.symptom.trim()) {
+                  return toast.error(`กรุณากรอกประเภทเครื่อง ยี่ห้อ และอาการเสียของเครื่องที่ ${i + 1} ให้ครบถ้วน`)
+                }
+              }
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="จังหวัด" htmlFor="edit-province">
-              <select
-                id="edit-province"
-                className="native-select"
-                value={province}
-                disabled={loadingThaiDb}
-                onChange={(e) => {
-                  const val = e.target.value
-                  setProvince(val)
-                  setAmphoe(UNKNOWN_VALUE)
-                  setDistrict(UNKNOWN_VALUE)
-                  setZipcode('')
-                }}
-              >
-                <option value={UNKNOWN_VALUE}>— ไม่ทราบข้อมูล / ข้าม —</option>
-                {provinces.map((p) => (
-                  <option key={p} value={p}>{p}</option>
-                ))}
-              </select>
-            </Field>
-
-            <Field label="อำเภอ / เขต" htmlFor="edit-amphoe">
-              <select
-                id="edit-amphoe"
-                className="native-select"
-                value={amphoe}
-                disabled={loadingThaiDb}
-                onChange={(e) => {
-                  const val = e.target.value
-                  setAmphoe(val)
-                  setDistrict(UNKNOWN_VALUE)
-                  setZipcode('')
-                }}
-              >
-                <option value={UNKNOWN_VALUE}>— ไม่ทราบข้อมูล / ข้าม —</option>
-                {amphoes.map((a) => (
-                  <option key={a} value={a}>{a}</option>
-                ))}
-              </select>
-            </Field>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="ตำบล / แขวง" htmlFor="edit-district">
-              <select
-                id="edit-district"
-                className="native-select"
-                value={district}
-                disabled={loadingThaiDb}
-                onChange={(e) => handleDistrictChange(e.target.value)}
-              >
-                <option value={UNKNOWN_VALUE}>— ไม่ทราบข้อมูล / ข้าม —</option>
-                {districts.map((d, idx) => (
-                  <option key={`${d.district}-${idx}`} value={d.district}>
-                    {d.district}
-                  </option>
-                ))}
-              </select>
-            </Field>
-
-            <Field label="รหัสไปรษณีย์" htmlFor="edit-zipcode">
-              <Input
-                id="edit-zipcode"
-                className="font-ticket"
-                value={zipcode}
-                onChange={(e) => setZipcode(e.target.value)}
-                placeholder="รหัสไปรษณีย์ (ถ้าทราบ)"
-              />
-            </Field>
-          </div>
-
-          <div className="mt-2 border-t border-border pt-3">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <p className="text-sm font-bold text-foreground">
-                รายการเครื่องซ่อม ({editItems.length} เครื่อง)
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={addEditItem}
-                className="h-8 text-xs font-semibold"
-              >
-                <Plus className="mr-1 size-3.5" /> เพิ่มเครื่องซ่อม
-              </Button>
+              const firstItem = editItems[0]
+              setSaving(true)
+              try {
+                const res = await updateJob(job.id, {
+                  customerName: String(f.get('customerName')),
+                  phone: String(f.get('phone')),
+                  contactName: String(f.get('contactName') || ''),
+                  address: fullAddress,
+                  urgency: String(f.get('urgency') || job.urgency) as Urgency,
+                  appointmentAt,
+                  machineType: firstItem.machineType.trim(),
+                  brand: firstItem.brand.trim(),
+                  model: firstItem.model.trim(),
+                  serialNo: firstItem.serialNo.trim(),
+                  symptom: firstItem.symptom.trim(),
+                  details: firstItem.details.trim(),
+                  note: String(f.get('note') || ''),
+                  items: editItems.map((it) => ({
+                    id: it.id,
+                    applianceType: it.machineType.trim(),
+                    brand: it.brand.trim(),
+                    model: it.model.trim(),
+                    serialNumber: it.serialNo.trim() || null,
+                    symptom: it.symptom.trim(),
+                    details: it.details.trim() || null,
+                  })),
+                } as Record<string, unknown>)
+                if (!res.ok) return toast.error(res.error)
+                toast.success(`บันทึกการแก้ไขข้อมูลเรียบร้อยแล้ว (${editItems.length} เครื่อง)`)
+                onOpenChange(false)
+              } finally {
+                setSaving(false)
+              }
+            }}
+          >
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="ชื่อลูกค้า" htmlFor="customerName" required>
+                <Input id="customerName" name="customerName" defaultValue={job.customerName} required />
+              </Field>
+              <Field label="เบอร์โทรศัพท์" htmlFor="phone" required>
+                <Input id="phone" name="phone" defaultValue={job.phone} required />
+              </Field>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="ผู้ติดต่อ" htmlFor="contactName">
+                <Input id="contactName" name="contactName" defaultValue={job.contactName || ''} />
+              </Field>
+              <Field label="ระดับความเร่งด่วน" htmlFor="urgency">
+                <select id="urgency" name="urgency" className="native-select" defaultValue={job.urgency}>
+                  {(Object.keys(URGENCY_LABEL) as Urgency[]).map((u) => (
+                    <option key={u} value={u}>
+                      {URGENCY_LABEL[u]}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="วันที่นัดหมาย" htmlFor="appointmentAt">
+                <Input
+                  id="appointmentAt"
+                  name="appointmentAt"
+                  type="datetime-local"
+                  defaultValue={toLocalDateTimeInput(job.appointmentAt)}
+                />
+              </Field>
             </div>
 
-            <div className="grid gap-3">
-              {editItems.map((it, idx) => (
-                <div
-                  key={it.id}
-                  className="rounded-xl border border-border bg-muted/30 p-3 grid gap-2.5"
+            <Field label="บ้านเลขที่ / ซอย / ถนน / ชื่อสถานที่" htmlFor="edit-addressDetail">
+              <Input
+                id="edit-addressDetail"
+                value={addressDetail}
+                onChange={(e) => setAddressDetail(e.target.value)}
+                placeholder="เช่น 123/4 หมู่ 2 ถ.เพชรเกษม"
+              />
+            </Field>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="จังหวัด" htmlFor="edit-province">
+                <select
+                  id="edit-province"
+                  className="native-select"
+                  value={province}
+                  disabled={loadingThaiDb}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    setProvince(val)
+                    setAmphoe(UNKNOWN_VALUE)
+                    setDistrict(UNKNOWN_VALUE)
+                    setZipcode('')
+                  }}
                 >
-                  <div className="flex items-center justify-between border-b border-border/60 pb-1.5">
-                    <span className="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 text-xs font-bold text-primary">
-                      เครื่องที่ {idx + 1}
-                    </span>
-                    {editItems.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => removeEditItem(idx)}
-                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-destructive hover:bg-destructive/10"
-                      >
-                        <Trash2 className="size-3.5" /> ลบเครื่องนี้
-                      </button>
-                    )}
-                  </div>
+                  <option value={UNKNOWN_VALUE}>— ไม่ทราบข้อมูล / ข้าม —</option>
+                  {provinces.map((p) => (
+                    <option key={p} value={p}>{p}</option>
+                  ))}
+                </select>
+              </Field>
 
-                  <div className="grid gap-2.5 sm:grid-cols-2">
-                    <Field label="ประเภทเครื่อง" htmlFor={`edit-machineType-${idx}`} required>
-                      <Input
-                        id={`edit-machineType-${idx}`}
-                        value={it.machineType}
-                        onChange={(e) => updateEditItem(idx, 'machineType', e.target.value)}
-                        placeholder="เช่น เครื่องซักฝาบน, เครื่องอบผ้า"
-                        required
-                      />
-                    </Field>
-                    <Field label="ยี่ห้อ" htmlFor={`edit-brand-${idx}`} required>
-                      <Input
-                        id={`edit-brand-${idx}`}
-                        value={it.brand}
-                        onChange={(e) => updateEditItem(idx, 'brand', e.target.value)}
-                        placeholder="เช่น LG, Electrolux, Samsung"
-                        required
-                      />
-                    </Field>
-                  </div>
-
-                  <div className="grid gap-2.5 sm:grid-cols-2">
-                    <Field label="รุ่น (ถ้ามี)" htmlFor={`edit-model-${idx}`}>
-                      <Input
-                        id={`edit-model-${idx}`}
-                        value={it.model}
-                        onChange={(e) => updateEditItem(idx, 'model', e.target.value)}
-                      />
-                    </Field>
-                    <Field label="Serial No." htmlFor={`edit-serialNo-${idx}`}>
-                      <Input
-                        id={`edit-serialNo-${idx}`}
-                        value={it.serialNo}
-                        onChange={(e) => updateEditItem(idx, 'serialNo', e.target.value)}
-                      />
-                    </Field>
-                  </div>
-
-                  <Field label="อาการเสีย" htmlFor={`edit-symptom-${idx}`} required>
-                    <Textarea
-                      id={`edit-symptom-${idx}`}
-                      value={it.symptom}
-                      onChange={(e) => updateEditItem(idx, 'symptom', e.target.value)}
-                      rows={2}
-                      required
-                    />
-                  </Field>
-
-                  <Field label="รายละเอียดเพิ่มเติม" htmlFor={`edit-details-${idx}`}>
-                    <Input
-                      id={`edit-details-${idx}`}
-                      value={it.details}
-                      onChange={(e) => updateEditItem(idx, 'details', e.target.value)}
-                    />
-                  </Field>
-                </div>
-              ))}
+              <Field label="อำเภอ / เขต" htmlFor="edit-amphoe">
+                <select
+                  id="edit-amphoe"
+                  className="native-select"
+                  value={amphoe}
+                  disabled={loadingThaiDb}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    setAmphoe(val)
+                    setDistrict(UNKNOWN_VALUE)
+                    setZipcode('')
+                  }}
+                >
+                  <option value={UNKNOWN_VALUE}>— ไม่ทราบข้อมูล / ข้าม —</option>
+                  {amphoes.map((a) => (
+                    <option key={a} value={a}>{a}</option>
+                  ))}
+                </select>
+              </Field>
             </div>
-          </div>
 
-          <Field label="หมายเหตุใบงาน" htmlFor="note">
-            <Input id="note" name="note" defaultValue={job.note || ''} />
-          </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="ตำบล / แขวง" htmlFor="edit-district">
+                <select
+                  id="edit-district"
+                  className="native-select"
+                  value={district}
+                  disabled={loadingThaiDb}
+                  onChange={(e) => handleDistrictChange(e.target.value)}
+                >
+                  <option value={UNKNOWN_VALUE}>— ไม่ทราบข้อมูล / ข้าม —</option>
+                  {districts.map((d, idx) => (
+                    <option key={`${d.district}-${idx}`} value={d.district}>
+                      {d.district}
+                    </option>
+                  ))}
+                </select>
+              </Field>
 
-          <DialogFooter className="mt-2">
-            <Button type="submit" disabled={saving}>
-              {saving ? 'กำลังบันทึก...' : 'บันทึกการเปลี่ยนแปลง'}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+              <Field label="รหัสไปรษณีย์" htmlFor="edit-zipcode">
+                <Input
+                  id="edit-zipcode"
+                  className="font-ticket"
+                  value={zipcode}
+                  onChange={(e) => setZipcode(e.target.value)}
+                  placeholder="รหัสไปรษณีย์ (ถ้าทราบ)"
+                />
+              </Field>
+            </div>
+
+            <div className="mt-2 border-t border-border pt-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="text-sm font-bold text-foreground">
+                  รายการเครื่องซ่อม ({editItems.length} เครื่อง)
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={addEditItem}
+                  className="h-8 text-xs font-semibold"
+                >
+                  <Plus className="mr-1 size-3.5" /> เพิ่มเครื่องซ่อม
+                </Button>
+              </div>
+
+              <div className="grid gap-3">
+                {editItems.map((it, idx) => (
+                  <div
+                    key={it.id}
+                    className="rounded-xl border border-border bg-muted/30 p-3 grid gap-2.5"
+                  >
+                    <div className="flex items-center justify-between border-b border-border/60 pb-1.5">
+                      <span className="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 text-xs font-bold text-primary">
+                        เครื่องที่ {idx + 1}
+                      </span>
+                      {editItems.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removeEditItem(idx)}
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-destructive hover:bg-destructive/10"
+                        >
+                          <Trash2 className="size-3.5" /> ลบเครื่องนี้
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      <Field label="ประเภทเครื่อง" htmlFor={`edit-machineType-${idx}`} required>
+                        <Input
+                          id={`edit-machineType-${idx}`}
+                          value={it.machineType}
+                          onChange={(e) => updateEditItem(idx, 'machineType', e.target.value)}
+                          placeholder="เช่น เครื่องซักฝาบน, เครื่องอบผ้า"
+                          required
+                        />
+                      </Field>
+                      <Field label="ยี่ห้อ" htmlFor={`edit-brand-${idx}`} required>
+                        <Input
+                          id={`edit-brand-${idx}`}
+                          value={it.brand}
+                          onChange={(e) => updateEditItem(idx, 'brand', e.target.value)}
+                          placeholder="เช่น LG, Electrolux, Samsung"
+                          required
+                        />
+                      </Field>
+                    </div>
+
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      <Field label="รุ่น (ถ้ามี)" htmlFor={`edit-model-${idx}`}>
+                        <Input
+                          id={`edit-model-${idx}`}
+                          value={it.model}
+                          onChange={(e) => updateEditItem(idx, 'model', e.target.value)}
+                        />
+                      </Field>
+                      <Field label="Serial No. (สแกนบาร์โค้ดได้)" htmlFor={`edit-serialNo-${idx}`}>
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            id={`edit-serialNo-${idx}`}
+                            value={it.serialNo}
+                            onChange={(e) => updateEditItem(idx, 'serialNo', e.target.value)}
+                            placeholder="พิมพ์หรือสแกน S/N"
+                            className="font-ticket flex-1"
+                          />
+                          {it.serialNo && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => updateEditItem(idx, 'serialNo', '')}
+                              className="shrink-0 text-muted-foreground hover:text-foreground"
+                              title="ล้างรหัส S/N"
+                            >
+                              <X className="size-4" />
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="icon"
+                            onClick={() => setScanTargetIdx(idx)}
+                            className="shrink-0 border-primary/40 text-primary hover:bg-primary/10"
+                            title="เปิดกล้องสแกนบาร์โค้ด Serial No."
+                          >
+                            <ScanBarcode className="size-4" />
+                          </Button>
+                        </div>
+                      </Field>
+                    </div>
+
+                    <Field label="อาการเสีย" htmlFor={`edit-symptom-${idx}`} required>
+                      <Textarea
+                        id={`edit-symptom-${idx}`}
+                        value={it.symptom}
+                        onChange={(e) => updateEditItem(idx, 'symptom', e.target.value)}
+                        rows={2}
+                        required
+                      />
+                    </Field>
+
+                    <Field label="รายละเอียดเพิ่มเติม" htmlFor={`edit-details-${idx}`}>
+                      <Input
+                        id={`edit-details-${idx}`}
+                        value={it.details}
+                        onChange={(e) => updateEditItem(idx, 'details', e.target.value)}
+                      />
+                    </Field>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <Field label="หมายเหตุใบงาน" htmlFor="note">
+              <Input id="note" name="note" defaultValue={job.note || ''} />
+            </Field>
+
+            <DialogFooter className="mt-2">
+              <Button type="submit" disabled={saving}>
+                {saving ? 'กำลังบันทึก...' : 'บันทึกการเปลี่ยนแปลง'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <BarcodeScannerDialog
+        open={scanTargetIdx !== null}
+        onOpenChange={(v) => {
+          if (!v) setScanTargetIdx(null)
+        }}
+        onDetected={(code) => {
+          if (scanTargetIdx !== null) {
+            updateEditItem(scanTargetIdx, 'serialNo', code)
+            toast.success(`สแกน Serial No. สำเร็จ: ${code}`)
+          }
+        }}
+      />
+    </>
   )
 }
 
