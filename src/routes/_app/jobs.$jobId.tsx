@@ -444,7 +444,7 @@ function JobView({ job }: { job: RepairJob }) {
     setQuoteOpen(false)
     setTimeout(() => {
       window.print()
-    }, 220)
+    }, 400)
   }
 
   const handleCopyTechLine = async () => {
@@ -535,7 +535,7 @@ function JobView({ job }: { job: RepairJob }) {
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
           }
-          aside, nav, header, button, select, iframe, [class*="netlify"], .no-print {
+          aside, nav, header, button, select, iframe, [class*="netlify"], [role="dialog"], [data-radix-portal], .no-print {
             display: none !important;
           }
           main, [class*="sidebar"] {
@@ -1297,72 +1297,79 @@ function JobView({ job }: { job: RepairJob }) {
               </Button>
             </div>
 
-            <div className="grid gap-2">
+            <div className="grid gap-2.5">
               {quoteLines.map((line, idx) => {
                 const rowSum = (Number(line.qty) || 0) * (Number(line.unitPrice) || 0)
                 return (
-                  <div key={line.id} className="grid gap-2 rounded-xl border border-border bg-muted/30 p-2.5 sm:grid-cols-[1fr_4.5rem_4.5rem_6.5rem_auto] sm:items-end">
-                    <Field label={`รายการที่ ${idx + 1}`} htmlFor={`q-desc-${idx}`}>
-                      <Input
-                        id={`q-desc-${idx}`}
-                        value={line.description}
-                        onChange={(e) =>
-                          setQuoteLines((prev) =>
-                            prev.map((item, i) => (i === idx ? { ...item, description: e.target.value } : item)),
-                          )
-                        }
-                        placeholder="ชื่ออะไหล่ หรือ ค่าบริการซ่อม"
-                      />
-                    </Field>
-                    <Field label="จำนวน" htmlFor={`q-qty-${idx}`}>
-                      <Input
-                        id={`q-qty-${idx}`}
-                        type="number"
-                        min={1}
-                        value={line.qty}
-                        onChange={(e) =>
-                          setQuoteLines((prev) =>
-                            prev.map((item, i) => (i === idx ? { ...item, qty: Number(e.target.value) } : item)),
-                          )
-                        }
-                      />
-                    </Field>
-                    <Field label="หน่วย" htmlFor={`q-unit-${idx}`}>
-                      <Input
-                        id={`q-unit-${idx}`}
-                        value={line.unit}
-                        onChange={(e) =>
-                          setQuoteLines((prev) =>
-                            prev.map((item, i) => (i === idx ? { ...item, unit: e.target.value } : item)),
-                          )
-                        }
-                      />
-                    </Field>
-                    <Field label={`ราคา/หน่วย (${fmtMoney(rowSum)})`} htmlFor={`q-price-${idx}`}>
-                      <Input
-                        id={`q-price-${idx}`}
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={line.unitPrice}
-                        onChange={(e) =>
-                          setQuoteLines((prev) =>
-                            prev.map((item, i) => (i === idx ? { ...item, unitPrice: Number(e.target.value) } : item)),
-                          )
-                        }
-                      />
-                    </Field>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      disabled={quoteLines.length <= 1}
-                      onClick={() => setQuoteLines((prev) => prev.filter((_, i) => i !== idx))}
-                      className="text-destructive hover:bg-destructive/10"
-                      title="ลบรายการ"
-                    >
-                      <Trash2 className="size-4" />
-                    </Button>
+                  <div key={line.id} className="grid gap-2.5 rounded-xl border border-border bg-muted/30 p-3">
+                    <div className="flex items-start gap-2">
+                      <div className="flex-1">
+                        <Field label={`รายการที่ ${idx + 1}`} htmlFor={`q-desc-${idx}`}>
+                          <Input
+                            id={`q-desc-${idx}`}
+                            value={line.description}
+                            onChange={(e) =>
+                              setQuoteLines((prev) =>
+                                prev.map((item, i) => (i === idx ? { ...item, description: e.target.value } : item)),
+                              )
+                            }
+                            placeholder="ชื่ออะไหล่ หรือ ค่าบริการซ่อม"
+                          />
+                        </Field>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        disabled={quoteLines.length <= 1}
+                        onClick={() => setQuoteLines((prev) => prev.filter((_, i) => i !== idx))}
+                        className="mt-6 shrink-0 text-destructive hover:bg-destructive/10"
+                        title="ลบรายการ"
+                      >
+                        <Trash2 className="size-4" />
+                      </Button>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <Field label="จำนวน" htmlFor={`q-qty-${idx}`}>
+                        <Input
+                          id={`q-qty-${idx}`}
+                          type="number"
+                          min={1}
+                          value={line.qty}
+                          onChange={(e) =>
+                            setQuoteLines((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, qty: Number(e.target.value) } : item)),
+                            )
+                          }
+                        />
+                      </Field>
+                      <Field label="หน่วย" htmlFor={`q-unit-${idx}`}>
+                        <Input
+                          id={`q-unit-${idx}`}
+                          value={line.unit}
+                          onChange={(e) =>
+                            setQuoteLines((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, unit: e.target.value } : item)),
+                            )
+                          }
+                        />
+                      </Field>
+                      <Field label={`ราคา/หน่วย (${fmtMoney(rowSum)})`} htmlFor={`q-price-${idx}`}>
+                        <Input
+                          id={`q-price-${idx}`}
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={line.unitPrice}
+                          onChange={(e) =>
+                            setQuoteLines((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, unitPrice: Number(e.target.value) } : item)),
+                            )
+                          }
+                        />
+                      </Field>
+                    </div>
                   </div>
                 )
               })}
