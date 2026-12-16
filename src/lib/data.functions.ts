@@ -129,6 +129,7 @@ export const getAppData = createServerFn({ method: "GET" }).handler(
 );
 
 const jobItemSchema = z.object({
+  id: z.string().optional(),
   applianceType: z.string().trim().min(1).max(120),
   brand: z.string().trim().min(1).max(120),
   model: z.string().trim().max(120).nullish(),
@@ -282,6 +283,7 @@ const jobPatchSchema = z.object({
   note: z.string().max(5000).nullish(),
   appointmentAt: z.string().nullish(),
   itemResults: z.array(itemResultPatchSchema).nullish(),
+  items: z.array(jobItemSchema).min(1).nullish(),
 });
 
 export const updateRepairJob = createServerFn({ method: "POST" })
@@ -306,6 +308,7 @@ export const updateRepairJob = createServerFn({ method: "POST" })
 
       const admin = supabaseAdmin();
       const dbPatch: Row = {};
+      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
       if (data.patch.customerName !== undefined && data.patch.customerName !== null)
         dbPatch.customer_name = data.patch.customerName;
@@ -340,9 +343,84 @@ export const updateRepairJob = createServerFn({ method: "POST" })
       if (data.patch.appointmentAt !== undefined)
         dbPatch.appointment_at = data.patch.appointmentAt;
 
+      // อัปเดต / เพิ่ม / ลบ รายการเครื่องซ่อมใน repair_job_items
+      if (Array.isArray(data.patch.items) && data.patch.items.length > 0) {
+        const first = data.patch.items[0];
+        const firstModel = (first.model || "").trim() || "-";
+        dbPatch.appliance_type = first.applianceType;
+        dbPatch.brand = first.brand;
+        dbPatch.model = firstModel;
+        dbPatch.brand_model = `${first.brand} ${firstModel}`.trim();
+        dbPatch.serial_number = (first.serialNumber || "").trim() || null;
+        dbPatch.symptom = first.symptom;
+        dbPatch.details = (first.details || "").trim() || null;
+
+        const { data: existingRows } = await admin
+          .from("repair_job_items")
+          .select("id")
+          .eq("job_id", data.id);
+
+        const existingIds = new Set((existingRows ?? []).map((r) => String(r.id)));
+        const keepIds = new Set(
+          data.patch.items
+            .map((it) => it.id)
+            .filter((id): id is string => Boolean(id && uuidRegex.test(id) && existingIds.has(id))),
+        );
+
+        for (const oldId of existingIds) {
+          if (!keepIds.has(oldId)) {
+            await admin
+              .from("repair_job_items")
+              .delete()
+              .eq("id", oldId)
+              .eq("job_id", data.id);
+          }
+        }
+
+        const toInsert: Row[] = [];
+        for (let idx = 0; idx < data.patch.items.length; idx++) {
+          const item = data.patch.items[idx];
+          const itemFields = {
+            appliance_type: item.applianceType,
+            brand: item.brand,
+            model: (item.model || "").trim() || "-",
+            serial_number: (item.serialNumber || "").trim() || null,
+            symptom: item.symptom,
+            details: (item.details || "").trim() || null,
+          };
+
+          if (item.id && uuidRegex.test(item.id) && existingIds.has(item.id)) {
+            const { error: updErr } = await admin
+              .from("repair_job_items")
+              .update(itemFields)
+              .eq("id", item.id)
+              .eq("job_id", data.id);
+            if (updErr) return fail(updErr.message || dbError);
+          } else {
+            toInsert.push({
+              job_id: data.id,
+              ...itemFields,
+              ...(existingIds.size === 0 && idx === 0
+                ? {
+                    diagnosis: current.diagnosis ?? null,
+                    resolution: current.resolution ?? null,
+                    result: current.result ?? null,
+                  }
+                : {}),
+            });
+          }
+        }
+
+        if (toInsert.length > 0) {
+          const { error: insErr } = await admin
+            .from("repair_job_items")
+            .insert(toInsert);
+          if (insErr) return fail(insErr.message || dbError);
+        }
+      }
+
       // บันทึกผลการตรวจสอบ / วิธีแก้ไข / ผลการซ่อม แยกตามแต่ละเครื่องใน repair_job_items
       if (Array.isArray(data.patch.itemResults) && data.patch.itemResults.length > 0) {
-        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
         for (const itemRes of data.patch.itemResults) {
           if (uuidRegex.test(itemRes.id)) {
             const { error: itemErr } = await admin
