@@ -2468,9 +2468,51 @@ function StatusDialog({
   onOpenChange: (v: boolean) => void
 }) {
   const { changeStatus } = useAppStore()
-  const [to, setTo] = React.useState<JobStatus | ''>('')
-  const hasAnyItemNotes = items.some((it) => Boolean(it.diagnosis?.trim() || it.resolution?.trim() || it.result?.trim()))
-  const missingRepairNotes = !job.diagnosis?.trim() && !job.resolution?.trim() && !job.result?.trim() && !hasAnyItemNotes
+  const [note, setNote] = React.useState('')
+  const [submittingStatus, setSubmittingStatus] = React.useState<JobStatus | null>(null)
+  const [requireCancelNote, setRequireCancelNote] = React.useState(false)
+
+  const hasAnyItemNotes = items.some((it) =>
+    Boolean(it.diagnosis?.trim() || it.resolution?.trim() || it.result?.trim()),
+  )
+  const missingRepairNotes =
+    !job.diagnosis?.trim() && !job.resolution?.trim() && !job.result?.trim() && !hasAnyItemNotes
+
+  React.useEffect(() => {
+    if (!open) {
+      setNote('')
+      setSubmittingStatus(null)
+      setRequireCancelNote(false)
+    }
+  }, [open])
+
+  const handleSelectStatus = async (targetStatus: JobStatus) => {
+    if (submittingStatus) return
+
+    if (targetStatus === 'CANCELLED' && !note.trim()) {
+      setRequireCancelNote(true)
+      toast.error('กรุณาระบุเหตุผลการยกเลิกในช่องหมายเหตุก่อนกดยกเลิกงาน')
+      return
+    }
+
+    if (targetStatus === 'COMPLETED' && missingRepairNotes) {
+      toast.error('กรุณากรอกผลการตรวจสอบ วิธีแก้ไข หรือผลการซ่อม และกด "บันทึกผล" ก่อนปิดงาน')
+      return
+    }
+
+    setSubmittingStatus(targetStatus)
+    try {
+      const res = await changeStatus(job.id, targetStatus, note.trim() || undefined)
+      if (!res.ok) {
+        toast.error(res.error)
+        return
+      }
+      toast.success(`เปลี่ยนสถานะเป็น “${STATUS_LABEL[targetStatus]}” แล้ว`)
+      onOpenChange(false)
+    } finally {
+      setSubmittingStatus(null)
+    }
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -2478,56 +2520,61 @@ function StatusDialog({
         <DialogHeader>
           <DialogTitle>เปลี่ยนสถานะงาน</DialogTitle>
           <DialogDescription>
-            สถานะปัจจุบัน: {STATUS_LABEL[job.status]} — ทุกการเปลี่ยนแปลงจะถูกบันทึกในประวัติพร้อมผู้ดำเนินการและเวลา
+            สถานะปัจจุบัน: {STATUS_LABEL[job.status]} — กดเลือกสถานะถัดไปเพื่อบันทึกทันที (หากต้องการใส่หมายเหตุให้พิมพ์ก่อนกดเลือก)
           </DialogDescription>
         </DialogHeader>
-        <form
-          className="grid gap-4"
-          onSubmit={async (e) => {
-            e.preventDefault()
-            if (!to) return toast.error('กรุณาเลือกสถานะใหม่')
-            const note = String(new FormData(e.currentTarget).get('note') ?? '')
-            if (to === 'CANCELLED' && !note.trim()) return toast.error('กรุณาระบุเหตุผลการยกเลิก')
-            if (to === 'COMPLETED' && missingRepairNotes) {
-              return toast.error('กรุณากรอกผลการตรวจสอบ วิธีแก้ไข หรือผลการซ่อม และกด "บันทึกผล" ก่อนปิดงาน')
-            }
-            const res = await changeStatus(job.id, to, note || undefined)
-            if (!res.ok) return toast.error(res.error)
-            toast.success(`เปลี่ยนสถานะเป็น “${STATUS_LABEL[to]}” แล้ว`)
-            setTo('')
-            onOpenChange(false)
-          }}
-        >
-          <div className="grid gap-2" role="radiogroup" aria-label="สถานะใหม่">
-            {options.map((s) => (
-              <button
-                key={s}
-                type="button"
-                role="radio"
-                aria-checked={to === s}
-                onClick={() => setTo(s)}
-                className={cn(
-                  'flex min-h-11 items-center justify-between rounded-lg border px-3 text-left text-sm transition-colors',
-                  to === s ? 'border-highlight bg-accent/40' : 'border-border hover:bg-muted',
-                )}
-              >
-                <StatusBadge status={s} />
-                {to === s && <span className="text-xs text-primary">เลือกแล้ว</span>}
-              </button>
-            ))}
-          </div>
-          {to === 'COMPLETED' && missingRepairNotes && (
+
+        <div className="grid gap-4">
+          <Field
+            label="หมายเหตุ (ถ้ามี)"
+            htmlFor="status-note"
+            hint={requireCancelNote ? 'จำเป็นต้องระบุเหตุผลสำหรับการยกเลิกงาน' : undefined}
+          >
+            <Textarea
+              id="status-note"
+              rows={2}
+              value={note}
+              onChange={(e) => {
+                setNote(e.target.value)
+                if (e.target.value.trim()) setRequireCancelNote(false)
+              }}
+              placeholder="พิมพ์หมายเหตุเพิ่มเติมก่อนกดเลือกสถานะ..."
+              className={cn(requireCancelNote && 'border-destructive focus-visible:ring-destructive')}
+            />
+          </Field>
+
+          {options.includes('COMPLETED') && missingRepairNotes && (
             <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
               ⚠️ ยังไม่ได้บันทึกผลการตรวจสอบ / วิธีแก้ไข / ผลการซ่อม กรุณากรอกและกด <strong>บันทึกผล</strong> ก่อนปิดงาน
             </p>
           )}
-          <Field label="หมายเหตุ" htmlFor="status-note" hint={to === 'CANCELLED' ? 'จำเป็นสำหรับการยกเลิก' : undefined}>
-            <Textarea id="status-note" name="note" rows={2} />
-          </Field>
-          <DialogFooter>
-            <Button type="submit" size="lg">ยืนยัน</Button>
-          </DialogFooter>
-        </form>
+
+          <div className="grid gap-2" role="group" aria-label="เลือกสถานะถัดไป">
+            {options.map((s) => {
+              const isSubmitting = submittingStatus === s
+              const isBlockedComplete = s === 'COMPLETED' && missingRepairNotes
+              return (
+                <button
+                  key={s}
+                  type="button"
+                  disabled={Boolean(submittingStatus) || isBlockedComplete}
+                  onClick={() => handleSelectStatus(s)}
+                  className={cn(
+                    'flex min-h-11 items-center justify-between rounded-lg border px-3 text-left text-sm transition-colors',
+                    isBlockedComplete
+                      ? 'cursor-not-allowed border-border/60 bg-muted/40 opacity-60'
+                      : 'border-border hover:border-highlight hover:bg-accent/40 active:scale-[0.99]',
+                  )}
+                >
+                  <StatusBadge status={s} />
+                  <span className="text-xs font-medium text-primary">
+                    {isSubmitting ? 'กำลังบันทึก...' : 'คลิกเพื่อเปลี่ยนทันที →'}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
       </DialogContent>
     </Dialog>
   )
