@@ -1,9 +1,27 @@
 import * as React from 'react'
-import { Link, createFileRoute } from '@tanstack/react-router'
-import { AlertTriangle, ClipboardList, Clock, PlusCircle, Search, SearchX } from 'lucide-react'
+import { Link, createFileRoute, useNavigate } from '@tanstack/react-router'
+import {
+  AlertTriangle,
+  ClipboardList,
+  Clock,
+  PlusCircle,
+  ScanBarcode,
+  Search,
+  SearchX,
+  X,
+} from 'lucide-react'
+import { toast } from 'sonner'
 
 import { EmptyState, JobNo, PageHeader, StatusBadge } from '@/components/app/shell'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import {
   Table,
@@ -88,11 +106,212 @@ function formatMachineTitle(job: RepairJob): string {
   return main || type || '—'
 }
 
+function getAllSerials(job: RepairJob): string[] {
+  const serials = new Set<string>()
+  if (job.serialNo && job.serialNo.trim() && job.serialNo.trim() !== '-') {
+    serials.add(job.serialNo.trim())
+  }
+  const rawItems = (job as RepairJob & { items?: Array<Record<string, unknown>> }).items
+  if (Array.isArray(rawItems)) {
+    for (const it of rawItems) {
+      const sn = String(it.serialNo ?? it.serialNumber ?? '').trim()
+      if (sn && sn !== '-') serials.add(sn)
+    }
+  }
+  return Array.from(serials)
+}
+
+function getSearchableText(job: RepairJob): string {
+  const parts: string[] = [
+    job.jobNo,
+    job.customerName,
+    job.phone,
+    job.contactName || '',
+    job.applianceType,
+    job.brand,
+    job.model,
+    job.serialNo || '',
+    job.symptom,
+  ]
+  const rawItems = (job as RepairJob & { items?: Array<Record<string, unknown>> }).items
+  if (Array.isArray(rawItems)) {
+    for (const it of rawItems) {
+      parts.push(
+        String(it.machineType ?? it.applianceType ?? ''),
+        String(it.brand ?? ''),
+        String(it.model ?? ''),
+        String(it.serialNo ?? it.serialNumber ?? ''),
+        String(it.symptom ?? ''),
+      )
+    }
+  }
+  return parts.filter(Boolean).join(' ').toLowerCase()
+}
+
+/* ==================== Modal สแกนบาร์โค้ดผ่านกล้อง / ปืนยิงบาร์โค้ด ==================== */
+function BarcodeSearchDialog({
+  open,
+  onOpenChange,
+  onDetected,
+}: {
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  onDetected: (code: string) => void
+}) {
+  const videoRef = React.useRef<HTMLVideoElement | null>(null)
+  const [errorMsg, setErrorMsg] = React.useState<string | null>(null)
+  const [manualCode, setManualCode] = React.useState('')
+
+  React.useEffect(() => {
+    if (!open) {
+      setErrorMsg(null)
+      setManualCode('')
+      return
+    }
+
+    let stream: MediaStream | null = null
+    let timer: number | null = null
+    let cancelled = false
+
+    const startCamera = async () => {
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          setErrorMsg('เบราว์เซอร์นี้ไม่รองรับการเปิดกล้อง สามารถใช้ปืนยิงบาร์โค้ดสแกนใส่ช่องด้านล่างได้ทันที')
+          return
+        }
+
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        })
+
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop())
+          return
+        }
+
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream
+          await videoRef.current.play().catch(() => {})
+        }
+
+        const BarcodeDetectorCtor = (
+          window as unknown as {
+            BarcodeDetector?: new (opts?: { formats?: string[] }) => {
+              detect: (source: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>
+            }
+          }
+        ).BarcodeDetector
+
+        if (!BarcodeDetectorCtor) {
+          setErrorMsg('อุปกรณ์นี้ไม่รองรับการอ่านบาร์โค้ดอัตโนมัติผ่านกล้อง กรุณาใช้ปืนยิงบาร์โค้ดหรือพิมพ์รหัสในช่องด้านล่าง')
+          return
+        }
+
+        const detector = new BarcodeDetectorCtor({
+          formats: ['code_128', 'code_39', 'code_93', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'qr_code', 'itf', 'codabar'],
+        })
+
+        timer = window.setInterval(async () => {
+          if (!videoRef.current || videoRef.current.readyState < 2) return
+          try {
+            const barcodes = await detector.detect(videoRef.current)
+            const found = barcodes.find((b) => b.rawValue && b.rawValue.trim())
+            if (found?.rawValue) {
+              const value = found.rawValue.trim()
+              if (timer) window.clearInterval(timer)
+              stream?.getTracks().forEach((t) => t.stop())
+              onDetected(value)
+              onOpenChange(false)
+            }
+          } catch {
+            // ข้ามเฟรมที่อ่านไม่สำเร็จ
+          }
+        }, 300)
+      } catch {
+        if (!cancelled) {
+          setErrorMsg('ไม่สามารถเข้าถึงกล้องได้ (กรุณาอนุญาตสิทธิ์กล้อง หรือใช้ปืนยิงบาร์โค้ดในช่องด้านล่าง)')
+        }
+      }
+    }
+
+    startCamera()
+
+    return () => {
+      cancelled = true
+      if (timer) window.clearInterval(timer)
+      if (stream) stream.getTracks().forEach((t) => t.stop())
+    }
+  }, [open, onDetected, onOpenChange])
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <ScanBarcode className="size-5 text-primary" /> สแกนบาร์โค้ดค้นหาใบงาน
+          </DialogTitle>
+          <DialogDescription>
+            ส่องกล้องไปที่บาร์โค้ด Serial No. ข้างเครื่อง หรือเลขที่ใบงาน เพื่อค้นหาประวัติซ่อมทันที
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="grid gap-3">
+          <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-border bg-black">
+            <video ref={videoRef} playsInline muted className="size-full object-cover" />
+            {!errorMsg && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <div className="h-24 w-4/5 rounded-lg border-2 border-emerald-400 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
+              </div>
+            )}
+          </div>
+
+          {errorMsg && (
+            <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              {errorMsg}
+            </p>
+          )}
+
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const val = manualCode.trim()
+              if (!val) return
+              onDetected(val)
+              onOpenChange(false)
+            }}
+          >
+            <Input
+              autoFocus
+              value={manualCode}
+              onChange={(e) => setManualCode(e.target.value)}
+              placeholder="ยิงปืนสแกนบาร์โค้ด หรือพิมพ์ S/N ที่นี่..."
+              className="font-ticket"
+            />
+            <Button type="submit" disabled={!manualCode.trim()}>
+              ค้นหา
+            </Button>
+          </form>
+        </div>
+
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            ยกเลิก
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function JobsList() {
+  const navigate = useNavigate()
   const { jobs: allJobs, currentUser, profileName } = useAppStore()
   const [q, setQ] = React.useState('')
   const [status, setStatus] = React.useState<JobStatus | ''>('')
   const [onlyAttention, setOnlyAttention] = React.useState(false)
+  const [scannerOpen, setScannerOpen] = React.useState(false)
 
   const isTech = currentUser?.role === 'TECH'
   const jobs = isTech ? allJobs.filter((j) => j.technicianId === currentUser?.id) : allJobs
@@ -105,12 +324,40 @@ function JobsList() {
     (j) =>
       (!status || j.status === status) &&
       (!onlyAttention || isAttentionNeeded(j)) &&
-      (!needle ||
-        [j.jobNo, j.customerName, j.phone, j.applianceType, j.brand, j.model, j.serialNo]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase()
-          .includes(needle)),
+      (!needle || getSearchableText(j).includes(needle)),
+  )
+
+  const handleBarcodeDetected = React.useCallback(
+    (rawCode: string) => {
+      const code = rawCode.trim()
+      if (!code) return
+      const lower = code.toLowerCase()
+
+      setStatus('')
+      setOnlyAttention(false)
+      setQ(code)
+
+      // ตรวจสอบใบงานที่ตรงกับ Serial No. หรือเลขที่ใบงานแบบเป๊ะๆ
+      const exactMatches = jobs.filter((j) => {
+        if (j.jobNo.trim().toLowerCase() === lower) return true
+        const serials = getAllSerials(j)
+        return serials.some((s) => s.toLowerCase() === lower)
+      })
+
+      if (exactMatches.length === 1) {
+        toast.success(`พบใบงาน ${exactMatches[0].jobNo} (${exactMatches[0].customerName}) กำลังเปิด...`)
+        navigate({ to: '/jobs/$jobId', params: { jobId: exactMatches[0].id } })
+        return
+      }
+
+      const partialMatches = jobs.filter((j) => getSearchableText(j).includes(lower))
+      if (partialMatches.length > 0) {
+        toast.success(`สแกนสำเร็จ: พบ ${partialMatches.length} ใบงานที่ตรงกับ "${code}"`)
+      } else {
+        toast.error(`ไม่พบใบงานที่ตรงกับรหัส "${code}"`)
+      }
+    },
+    [jobs, navigate],
   )
 
   return (
@@ -152,16 +399,45 @@ function JobsList() {
       )}
 
       <div className="mb-4 grid gap-3 sm:grid-cols-[1fr_14rem]">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <Input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="ค้นหาเลขที่ใบงาน ชื่อลูกค้า เบอร์โทร ประเภทเครื่อง ยี่ห้อ รุ่น S/N"
-            aria-label="ค้นหางานซ่อม"
-            className="h-11 bg-card pl-9"
-          />
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && q.trim()) {
+                  e.preventDefault()
+                  handleBarcodeDetected(q)
+                }
+              }}
+              placeholder="ค้นหาเลขที่ใบงาน ชื่อลูกค้า เบอร์โทร ประเภทเครื่อง ยี่ห้อ รุ่น S/N"
+              aria-label="ค้นหางานซ่อม"
+              className={cn('h-11 bg-card pl-9', q && 'pr-9')}
+            />
+            {q && (
+              <button
+                type="button"
+                onClick={() => setQ('')}
+                aria-label="ล้างคำค้นหา"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="size-4" />
+              </button>
+            )}
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setScannerOpen(true)}
+            className="h-11 shrink-0 gap-1.5 border-primary/40 bg-card px-3 text-primary hover:bg-primary/10"
+            title="สแกนบาร์โค้ด Serial No. เพื่อค้นหาใบงาน"
+          >
+            <ScanBarcode className="size-4" />
+            <span className="hidden sm:inline">สแกน S/N</span>
+          </Button>
         </div>
+
         <select
           aria-label="กรองสถานะ"
           className="native-select"
@@ -201,6 +477,7 @@ function JobsList() {
             {rows.map((j) => {
               const overdue = isOverdue(j)
               const elapsed = getElapsedBadge(j)
+              const serials = getAllSerials(j)
               return (
                 <li key={j.id}>
                   <Link
@@ -235,6 +512,11 @@ function JobsList() {
                     </div>
                     <p className="mt-2 font-medium">{j.customerName}</p>
                     <p className="text-sm text-muted-foreground">{formatMachineTitle(j)} · {j.symptom}</p>
+                    {serials.length > 0 && (
+                      <p className="mt-1 font-ticket text-[11px] text-primary">
+                        S/N: {serials.join(', ')}
+                      </p>
+                    )}
                     <div className="mt-3 flex justify-between border-t border-dashed border-border pt-2 text-xs text-muted-foreground">
                       <span>ช่าง: {j.technicianId ? profileName(j.technicianId) : 'ยังไม่มอบหมาย'}</span>
                       <span className={cn(overdue && 'font-semibold text-destructive')}>
@@ -265,6 +547,7 @@ function JobsList() {
                 {rows.map((j) => {
                   const overdue = isOverdue(j)
                   const elapsed = getElapsedBadge(j)
+                  const serials = getAllSerials(j)
                   return (
                     <TableRow
                       key={j.id}
@@ -301,6 +584,11 @@ function JobsList() {
                       <TableCell className="max-w-64">
                         <p className="font-medium">{formatMachineTitle(j)}</p>
                         <p className="truncate text-xs text-muted-foreground">{j.symptom}</p>
+                        {serials.length > 0 && (
+                          <p className="truncate font-ticket text-[11px] text-primary">
+                            S/N: {serials.join(', ')}
+                          </p>
+                        )}
                       </TableCell>
                       <TableCell className={cn(!j.technicianId && 'text-muted-foreground')}>
                         {j.technicianId ? profileName(j.technicianId) : '—'}
@@ -327,6 +615,12 @@ function JobsList() {
           </div>
         </>
       )}
+
+      <BarcodeSearchDialog
+        open={scannerOpen}
+        onOpenChange={setScannerOpen}
+        onDetected={handleBarcodeDetected}
+      />
     </>
   )
 }
