@@ -2,7 +2,7 @@ import * as React from 'react'
 import { Link, createFileRoute } from '@tanstack/react-router'
 import {
   ArrowLeft,
-  ArrowRightLeft,
+  ArrowRight,
   Camera,
   Check,
   ChevronDown,
@@ -16,6 +16,7 @@ import {
   PhoneCall,
   Plus,
   Printer,
+  RefreshCw,
   RotateCcw,
   Save,
   ScanBarcode,
@@ -96,6 +97,7 @@ interface NormalizedJobItem {
 
 interface QuoteLineItem {
   id: string
+  source?: 'JOB_PART' | 'SERVICE' | 'CUSTOM'
   description: string
   qty: number
   unit: string
@@ -339,9 +341,10 @@ function JobDetail() {
 }
 
 function JobView({ job }: { job: RepairJob }) {
-  const { currentUser, profileName, inventory, company, moveStock, jobs } = useAppStore()
+  const { currentUser, profileName, inventory, company, moveStock, changeStatus, jobs } = useAppStore()
   const role = currentUser!.role
-  const [statusOpen, setStatusOpen] = React.useState(false)
+  const [cancelDialogOpen, setCancelDialogOpen] = React.useState(false)
+  const [changingStatusTo, setChangingStatusTo] = React.useState<JobStatus | null>(null)
   const [partOpen, setPartOpen] = React.useState(false)
   const [editCustomerOpen, setEditCustomerOpen] = React.useState(false)
   const [callLogOpen, setCallLogOpen] = React.useState(false)
@@ -351,8 +354,9 @@ function JobView({ job }: { job: RepairJob }) {
   const [printMode, setPrintMode] = React.useState<'FIELD' | 'QUOTE'>('FIELD')
 
   // State สำหรับเมนู Dropdown แบบรวม
-  const [openMenu, setOpenMenu] = React.useState<'ACTION' | 'PRINT' | null>(null)
+  const [openMenu, setOpenMenu] = React.useState<'STATUS' | 'ACTION' | 'PRINT' | null>(null)
   const menuContainerRef = React.useRef<HTMLDivElement>(null)
+  const repairNotesRef = React.useRef<HTMLDivElement>(null)
 
   React.useEffect(() => {
     if (!openMenu) return
@@ -390,10 +394,58 @@ function JobView({ job }: { job: RepairJob }) {
   const elapsedInfo = getElapsedRepairInfo(job)
   const warrantyMatches = React.useMemo(() => findWarrantyMatches(job, jobs), [job, jobs])
 
-  const openQuoteDialog = () => {
+  // คำนวณสถานะหลักถัดไป (Primary Next Status) และสถานะทางเลือกอื่นๆ
+  const primaryNextStatus = React.useMemo<JobStatus | null>(() => {
+    if (next.length === 0) return null
+    const nonCancel = next.filter((s) => s !== 'CANCELLED')
+    return nonCancel[0] ?? next[0]
+  }, [next])
+
+  const secondaryNextStatuses = React.useMemo<JobStatus[]>(() => {
+    if (!primaryNextStatus) return []
+    return next.filter((s) => s !== primaryNextStatus)
+  }, [next, primaryNextStatus])
+
+  const hasAnyItemNotes = jobItems.some((it) =>
+    Boolean(it.diagnosis?.trim() || it.resolution?.trim() || it.result?.trim()),
+  )
+  const missingRepairNotes =
+    !job.diagnosis?.trim() && !job.resolution?.trim() && !job.result?.trim() && !hasAnyItemNotes
+
+  // เปลี่ยนสถานะทันทีจากปุ่มบนหัวใบงาน (ไม่ต้องเปิด Popup)
+  const handleQuickStatusChange = async (targetStatus: JobStatus) => {
     setOpenMenu(null)
-    if (quoteLines.length === 0) {
-      const fromParts: QuoteLineItem[] = job.parts.map((p, idx) => {
+    if (changingStatusTo) return
+
+    if (targetStatus === 'CANCELLED') {
+      setCancelDialogOpen(true)
+      return
+    }
+
+    if (targetStatus === 'COMPLETED' && missingRepairNotes) {
+      toast.error('กรุณากรอกผลการตรวจสอบ วิธีแก้ไข หรือผลการซ่อม และกด "บันทึกผล" ก่อนปิดงาน')
+      repairNotesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      return
+    }
+
+    setChangingStatusTo(targetStatus)
+    try {
+      const res = await changeStatus(job.id, targetStatus)
+      if (!res.ok) {
+        toast.error(res.error)
+        return
+      }
+      toast.success(`เปลี่ยนสถานะเป็น “${STATUS_LABEL[targetStatus]}” แล้ว`)
+    } finally {
+      setChangingStatusTo(null)
+    }
+  }
+
+  // สร้างรายการอะไหล่จาก job.parts ล่าสุด (ใช้สำหรับซิงก์ใบเสนอราคา)
+  const buildJobPartQuoteLines = React.useCallback((): QuoteLineItem[] => {
+    return job.parts
+      .filter((p) => p.qty > 0)
+      .map((p, idx) => {
         const inv = inventory.find((x) => x.id === p.partId)
         const basePrice = Number(
           (inv as { price?: number; sellPrice?: number; cost?: number } | undefined)?.price ??
@@ -402,23 +454,47 @@ function JobView({ job }: { job: RepairJob }) {
             0,
         )
         return {
-          id: `part-${idx}-${Date.now()}`,
+          id: `job-part-${p.partId}-${idx}`,
+          source: 'JOB_PART',
           description: inv ? `${inv.name} (${inv.code})` : 'ค่าอะไหล่',
           qty: p.qty,
           unit: inv?.unit || 'ชิ้น',
           unitPrice: basePrice > 0 ? basePrice : 0,
         }
       })
+  }, [job.parts, inventory])
+
+  const openQuoteDialog = () => {
+    setOpenMenu(null)
+    const latestPartLines = buildJobPartQuoteLines()
+
+    if (quoteLines.length === 0) {
       const serviceRow: QuoteLineItem = {
         id: `service-${Date.now()}`,
+        source: 'SERVICE',
         description: `ค่าบริการตรวจเช็กและซ่อมบำรุง (${jobItems.map((it) => it.machineType).join(', ')})`,
         qty: 1,
         unit: 'งาน',
         unitPrice: 500,
       }
-      setQuoteLines([...fromParts, serviceRow])
+      setQuoteLines([...latestPartLines, serviceRow])
+    } else {
+      // อัปเดตรายการอะไหล่ที่ดึงจากใบงานให้ตรงกับสต๊อกที่เบิกล่าสุดเสมอ โดยคงรายการที่เพิ่มเองไว้
+      setQuoteLines((prev) => {
+        const manualLines = prev.filter((l) => l.source !== 'JOB_PART')
+        return [...latestPartLines, ...manualLines]
+      })
     }
     setQuoteOpen(true)
+  }
+
+  const handleSyncJobPartsToQuote = () => {
+    const latestPartLines = buildJobPartQuoteLines()
+    setQuoteLines((prev) => {
+      const manualLines = prev.filter((l) => l.source !== 'JOB_PART')
+      return [...latestPartLines, ...manualLines]
+    })
+    toast.success(`อัปเดตรายการอะไหล่จากใบงานแล้ว (${latestPartLines.length} รายการ)`)
   }
 
   const handleAddStockToQuote = () => {
@@ -438,6 +514,7 @@ function JobView({ job }: { job: RepairJob }) {
       ...prev,
       {
         id: `stock-${inv.id}-${Date.now()}`,
+        source: 'CUSTOM',
         description: `${inv.name} (${inv.code})`,
         qty: 1,
         unit: inv.unit || 'ชิ้น',
@@ -989,16 +1066,68 @@ function JobView({ job }: { job: RepairJob }) {
 
           {/* ==================== แถบปุ่มคำสั่งแบบรวมเมนู ==================== */}
           <div ref={menuContainerRef} className="no-print mt-4 flex flex-wrap items-center gap-2">
-            {next.length > 0 && (canWork || role === 'FRONT') ? (
-              <Button
-                onClick={() => {
-                  setOpenMenu(null)
-                  setStatusOpen(true)
-                }}
-                className="bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/90"
-              >
-                <ArrowRightLeft className="mr-1.5 size-4" /> เปลี่ยนสถานะ
-              </Button>
+            {/* ปุ่มเปลี่ยนสถานะหลักทันที (1-Click) + ดรอปดาวน์สถานะทางเลือก */}
+            {primaryNextStatus && (canWork || role === 'FRONT') ? (
+              <div className="relative inline-flex items-center">
+                <Button
+                  type="button"
+                  disabled={Boolean(changingStatusTo)}
+                  onClick={() => handleQuickStatusChange(primaryNextStatus)}
+                  className={cn(
+                    'bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/90',
+                    secondaryNextStatuses.length > 0 && 'rounded-r-none border-r border-sidebar-primary-foreground/25 pr-3',
+                  )}
+                >
+                  <span>
+                    {changingStatusTo === primaryNextStatus
+                      ? 'กำลังบันทึก...'
+                      : STATUS_LABEL[primaryNextStatus]}
+                  </span>
+                  <ArrowRight className="ml-1.5 size-4" />
+                </Button>
+
+                {secondaryNextStatuses.length > 0 && (
+                  <>
+                    <Button
+                      type="button"
+                      size="icon"
+                      aria-label="เลือกสถานะอื่น"
+                      aria-expanded={openMenu === 'STATUS'}
+                      aria-haspopup="menu"
+                      disabled={Boolean(changingStatusTo)}
+                      onClick={() => setOpenMenu((prev) => (prev === 'STATUS' ? null : 'STATUS'))}
+                      className="rounded-l-none bg-sidebar-primary px-2.5 text-sidebar-primary-foreground hover:bg-sidebar-primary/90"
+                    >
+                      <ChevronDown className={cn('size-4 transition-transform', openMenu === 'STATUS' && 'rotate-180')} />
+                    </Button>
+
+                    {openMenu === 'STATUS' && (
+                      <div
+                        role="menu"
+                        className="absolute left-0 top-full z-40 mt-1.5 w-60 origin-top-left rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"
+                      >
+                        <p className="px-2.5 py-1 text-[10px] font-semibold text-muted-foreground">
+                          เลือกสถานะทางเลือกอื่น
+                        </p>
+                        {secondaryNextStatuses.map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => handleQuickStatusChange(s)}
+                            className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors hover:bg-muted"
+                          >
+                            <StatusBadge status={s} />
+                            <span className="text-[11px] text-primary">
+                              {s === 'CANCELLED' ? 'ระบุเหตุผล...' : 'เปลี่ยนทันที →'}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
             ) : null}
 
             {/* เมนู 1: การดำเนินการ (เบิกอะไหล่ / โทรติดตาม / ส่ง LINE) */}
@@ -1202,7 +1331,9 @@ function JobView({ job }: { job: RepairJob }) {
               </div>
             </Panel>
 
-            <RepairNotes job={job} items={jobItems} editable={canWork && !closed} />
+            <div ref={repairNotesRef}>
+              <RepairNotes job={job} items={jobItems} editable={canWork && !closed} />
+            </div>
 
             <Panel title="อะไหล่ที่ใช้">
               {job.parts.length === 0 ? (
@@ -1316,7 +1447,18 @@ function JobView({ job }: { job: RepairJob }) {
           <div className="grid gap-3">
             {/* แถบเลือกอะไหล่จากสต๊อกเข้าใบเสนอราคา */}
             <div className="rounded-xl border border-primary/25 bg-primary/5 p-3">
-              <p className="mb-1.5 text-xs font-bold text-primary">ดึงรายการอะไหล่จากสต๊อกเข้าใบเสนอราคา</p>
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold text-primary">ดึงรายการอะไหล่จากสต๊อกเข้าใบเสนอราคา</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleSyncJobPartsToQuote}
+                  className="h-7 bg-background px-2.5 text-[11px]"
+                >
+                  <RefreshCw className="mr-1 size-3" /> ซิงก์อะไหล่ที่เบิกในใบงาน ({job.parts.filter((p) => p.qty > 0).length})
+                </Button>
+              </div>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <select
                   aria-label="เลือกอะไหล่จากสต๊อก"
@@ -1362,7 +1504,7 @@ function JobView({ job }: { job: RepairJob }) {
                 onClick={() =>
                   setQuoteLines((prev) => [
                     ...prev,
-                    { id: `line-${Date.now()}`, description: '', qty: 1, unit: 'ชิ้น', unitPrice: 0 },
+                    { id: `line-${Date.now()}`, source: 'CUSTOM', description: '', qty: 1, unit: 'ชิ้น', unitPrice: 0 },
                   ])
                 }
               >
@@ -1377,13 +1519,13 @@ function JobView({ job }: { job: RepairJob }) {
                   <div key={line.id} className="grid gap-2.5 rounded-xl border border-border bg-muted/30 p-3">
                     <div className="flex items-start gap-2">
                       <div className="flex-1">
-                        <Field label={`รายการที่ ${idx + 1}`} htmlFor={`q-desc-${idx}`}>
+                        <Field label={`รายการที่ ${idx + 1}${line.source === 'JOB_PART' ? ' (จากอะไหล่ในใบงาน)' : ''}`} htmlFor={`q-desc-${idx}`}>
                           <Input
                             id={`q-desc-${idx}`}
                             value={line.description}
                             onChange={(e) =>
                               setQuoteLines((prev) =>
-                                prev.map((item, i) => (i === idx ? { ...item, description: e.target.value } : item)),
+                                prev.map((item, i) => (i === idx ? { ...item, source: 'CUSTOM', description: e.target.value } : item)),
                               )
                             }
                             placeholder="ชื่ออะไหล่ หรือ ค่าบริการซ่อม"
@@ -1412,7 +1554,7 @@ function JobView({ job }: { job: RepairJob }) {
                           value={line.qty}
                           onChange={(e) =>
                             setQuoteLines((prev) =>
-                              prev.map((item, i) => (i === idx ? { ...item, qty: Number(e.target.value) } : item)),
+                              prev.map((item, i) => (i === idx ? { ...item, source: 'CUSTOM', qty: Number(e.target.value) } : item)),
                             )
                           }
                         />
@@ -1423,7 +1565,7 @@ function JobView({ job }: { job: RepairJob }) {
                           value={line.unit}
                           onChange={(e) =>
                             setQuoteLines((prev) =>
-                              prev.map((item, i) => (i === idx ? { ...item, unit: e.target.value } : item)),
+                              prev.map((item, i) => (i === idx ? { ...item, source: 'CUSTOM', unit: e.target.value } : item)),
                             )
                           }
                         />
@@ -1437,7 +1579,7 @@ function JobView({ job }: { job: RepairJob }) {
                           value={line.unitPrice}
                           onChange={(e) =>
                             setQuoteLines((prev) =>
-                              prev.map((item, i) => (i === idx ? { ...item, unitPrice: Number(e.target.value) } : item)),
+                              prev.map((item, i) => (i === idx ? { ...item, source: 'CUSTOM', unitPrice: Number(e.target.value) } : item)),
                             )
                           }
                         />
@@ -1502,7 +1644,7 @@ function JobView({ job }: { job: RepairJob }) {
 
       <CallLogDialog job={job} open={callLogOpen} onOpenChange={setCallLogOpen} />
       <EditCustomerDialog job={job} open={editCustomerOpen} onOpenChange={setEditCustomerOpen} />
-      <StatusDialog job={job} items={jobItems} options={next} open={statusOpen} onOpenChange={setStatusOpen} />
+      <CancelJobDialog job={job} open={cancelDialogOpen} onOpenChange={setCancelDialogOpen} />
       <IssuePartDialog job={job} open={partOpen} onOpenChange={setPartOpen} />
     </div>
   )
@@ -2454,127 +2596,72 @@ function EditCustomerDialog({
   )
 }
 
-function StatusDialog({
+function CancelJobDialog({
   job,
-  items,
-  options,
   open,
   onOpenChange,
 }: {
   job: RepairJob
-  items: NormalizedJobItem[]
-  options: JobStatus[]
   open: boolean
   onOpenChange: (v: boolean) => void
 }) {
   const { changeStatus } = useAppStore()
-  const [note, setNote] = React.useState('')
-  const [submittingStatus, setSubmittingStatus] = React.useState<JobStatus | null>(null)
-  const [requireCancelNote, setRequireCancelNote] = React.useState(false)
-
-  const hasAnyItemNotes = items.some((it) =>
-    Boolean(it.diagnosis?.trim() || it.resolution?.trim() || it.result?.trim()),
-  )
-  const missingRepairNotes =
-    !job.diagnosis?.trim() && !job.resolution?.trim() && !job.result?.trim() && !hasAnyItemNotes
+  const [reason, setReason] = React.useState('')
+  const [submitting, setSubmitting] = React.useState(false)
 
   React.useEffect(() => {
     if (!open) {
-      setNote('')
-      setSubmittingStatus(null)
-      setRequireCancelNote(false)
+      setReason('')
+      setSubmitting(false)
     }
   }, [open])
 
-  const handleSelectStatus = async (targetStatus: JobStatus) => {
-    if (submittingStatus) return
-
-    if (targetStatus === 'CANCELLED' && !note.trim()) {
-      setRequireCancelNote(true)
-      toast.error('กรุณาระบุเหตุผลการยกเลิกในช่องหมายเหตุก่อนกดยกเลิกงาน')
-      return
-    }
-
-    if (targetStatus === 'COMPLETED' && missingRepairNotes) {
-      toast.error('กรุณากรอกผลการตรวจสอบ วิธีแก้ไข หรือผลการซ่อม และกด "บันทึกผล" ก่อนปิดงาน')
-      return
-    }
-
-    setSubmittingStatus(targetStatus)
-    try {
-      const res = await changeStatus(job.id, targetStatus, note.trim() || undefined)
-      if (!res.ok) {
-        toast.error(res.error)
-        return
-      }
-      toast.success(`เปลี่ยนสถานะเป็น “${STATUS_LABEL[targetStatus]}” แล้ว`)
-      onOpenChange(false)
-    } finally {
-      setSubmittingStatus(null)
-    }
-  }
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>เปลี่ยนสถานะงาน</DialogTitle>
+          <DialogTitle>ยกเลิกใบงาน <JobNo>{job.jobNo}</JobNo></DialogTitle>
           <DialogDescription>
-            สถานะปัจจุบัน: {STATUS_LABEL[job.status]} — กดเลือกสถานะถัดไปเพื่อบันทึกทันที (หากต้องการใส่หมายเหตุให้พิมพ์ก่อนกดเลือก)
+            กรุณาระบุเหตุผลการยกเลิกงานซ่อม เพื่อบันทึกไว้ในประวัติการทำงาน
           </DialogDescription>
         </DialogHeader>
-
-        <div className="grid gap-4">
-          <Field
-            label="หมายเหตุ (ถ้ามี)"
-            htmlFor="status-note"
-            hint={requireCancelNote ? 'จำเป็นต้องระบุเหตุผลสำหรับการยกเลิกงาน' : undefined}
-          >
+        <form
+          className="grid gap-4"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            const trimmed = reason.trim()
+            if (!trimmed) return toast.error('กรุณาระบุเหตุผลการยกเลิก')
+            setSubmitting(true)
+            try {
+              const res = await changeStatus(job.id, 'CANCELLED', trimmed)
+              if (!res.ok) return toast.error(res.error)
+              toast.success(`เปลี่ยนสถานะเป็น “${STATUS_LABEL.CANCELLED}” แล้ว`)
+              onOpenChange(false)
+            } finally {
+              setSubmitting(false)
+            }
+          }}
+        >
+          <Field label="เหตุผลการยกเลิก" htmlFor="cancel-reason" required>
             <Textarea
-              id="status-note"
-              rows={2}
-              value={note}
-              onChange={(e) => {
-                setNote(e.target.value)
-                if (e.target.value.trim()) setRequireCancelNote(false)
-              }}
-              placeholder="พิมพ์หมายเหตุเพิ่มเติมก่อนกดเลือกสถานะ..."
-              className={cn(requireCancelNote && 'border-destructive focus-visible:ring-destructive')}
+              id="cancel-reason"
+              rows={3}
+              autoFocus
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="เช่น ลูกค้าแจ้งยกเลิกซ่อม / ซื้อเครื่องใหม่แล้ว"
+              required
             />
           </Field>
-
-          {options.includes('COMPLETED') && missingRepairNotes && (
-            <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-              ⚠️ ยังไม่ได้บันทึกผลการตรวจสอบ / วิธีแก้ไข / ผลการซ่อม กรุณากรอกและกด <strong>บันทึกผล</strong> ก่อนปิดงาน
-            </p>
-          )}
-
-          <div className="grid gap-2" role="group" aria-label="เลือกสถานะถัดไป">
-            {options.map((s) => {
-              const isSubmitting = submittingStatus === s
-              const isBlockedComplete = s === 'COMPLETED' && missingRepairNotes
-              return (
-                <button
-                  key={s}
-                  type="button"
-                  disabled={Boolean(submittingStatus) || isBlockedComplete}
-                  onClick={() => handleSelectStatus(s)}
-                  className={cn(
-                    'flex min-h-11 items-center justify-between rounded-lg border px-3 text-left text-sm transition-colors',
-                    isBlockedComplete
-                      ? 'cursor-not-allowed border-border/60 bg-muted/40 opacity-60'
-                      : 'border-border hover:border-highlight hover:bg-accent/40 active:scale-[0.99]',
-                  )}
-                >
-                  <StatusBadge status={s} />
-                  <span className="text-xs font-medium text-primary">
-                    {isSubmitting ? 'กำลังบันทึก...' : 'คลิกเพื่อเปลี่ยนทันที →'}
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-        </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+              ปิด
+            </Button>
+            <Button type="submit" variant="destructive" disabled={submitting}>
+              {submitting ? 'กำลังยกเลิก...' : 'ยืนยันยกเลิกงาน'}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   )
