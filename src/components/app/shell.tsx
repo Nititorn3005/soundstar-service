@@ -8,6 +8,7 @@ import {
   Building2,
   ClipboardList,
   FileSearch,
+  FileText,
   History,
   KeyRound,
   LayoutDashboard,
@@ -51,6 +52,7 @@ type NavPath =
   | '/dashboard'
   | '/jobs/new'
   | '/jobs'
+  | '/approvals'
   | '/inventory'
   | '/inventory/receive'
   | '/inventory/issue'
@@ -72,6 +74,7 @@ export const NAV: NavItem[] = [
   { to: '/dashboard', label: 'แดชบอร์ด', icon: LayoutDashboard, roles: ALL },
   { to: '/jobs/new', label: 'รับแจ้งงานซ่อม', icon: PlusCircle, roles: ['ADMIN', 'FRONT'] },
   { to: '/jobs', label: 'รายการงานซ่อม', icon: ClipboardList, roles: ALL },
+  { to: '/approvals', label: 'เสนอเปลี่ยนอะไหล่ / รออนุมัติ', icon: FileText, roles: ALL },
   { to: '/jobs/latest', label: 'รายละเอียดงานซ่อม', icon: FileSearch, roles: ALL },
   { to: '/inventory', label: 'สต๊อกอะไหล่', icon: Package, roles: ['ADMIN', 'TECH'] },
   { to: '/inventory/receive', label: 'รับอะไหล่เข้า', icon: ArrowDownToLine, roles: ['ADMIN'] },
@@ -124,11 +127,13 @@ function NavList({
   const role = currentUser?.role ?? 'FRONT'
   const latestJob =
     role === 'TECH' ? jobs.find((j) => j.technicianId === currentUser?.id) : jobs[0]
+  const waitingApprovalCount = jobs.filter((j) => j.status === 'WAITING_APPROVAL').length
 
   return (
     <nav aria-label="เมนูหลัก" className="flex flex-1 flex-col gap-0.5">
       {NAV.filter((n) => n.roles.includes(role)).map((n) => {
         const isDetail = n.to === '/jobs/latest'
+        const isApprovals = n.to === '/approvals'
         const active =
           n.to === '/jobs/latest'
             ? /^\/jobs\/(?!new)[^/]+$/.test(pathname)
@@ -145,10 +150,15 @@ function NavList({
               {String(NAV.indexOf(n) + 1).padStart(2, '0')}
             </span>
             <n.icon
-              className={cn('size-4', active && 'text-sidebar-primary')}
+              className={cn('size-4 shrink-0', active && 'text-sidebar-primary')}
               aria-hidden
             />
-            {n.label}
+            <span className="flex-1 truncate">{n.label}</span>
+            {isApprovals && waitingApprovalCount > 0 && (
+              <span className="ml-auto rounded-full bg-amber-500 px-2 py-0.5 font-ticket text-[11px] font-bold text-white">
+                {waitingApprovalCount}
+              </span>
+            )}
           </>
         )
         if (isDetail && latestJob)
