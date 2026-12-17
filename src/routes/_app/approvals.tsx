@@ -4,10 +4,12 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ClipboardCheck,
   Clock,
   Copy,
   FileText,
   PhoneCall,
+  RotateCcw,
   Search,
   Wrench,
   XCircle,
@@ -35,12 +37,13 @@ import { cn } from '@/lib/utils'
 
 export const Route = createFileRoute('/_app/approvals')({
   head: () => ({
-    meta: [{ title: 'เสนอเปลี่ยนอะไหล่ / รออนุมัติ · Hatyai Soundstar' }],
+    meta: [{ title: 'ศูนย์อนุมัติงาน · Hatyai Soundstar' }],
   }),
   component: ApprovalsPage,
 })
 
-type FilterTab = 'ALL' | 'WAITING_APPROVAL' | 'WAITING_PARTS' | 'OVERDUE' | 'APPROVED'
+type MainTab = 'QUOTE' | 'COMPLETION'
+type QuoteFilterTab = 'ALL' | 'WAITING_APPROVAL' | 'WAITING_PARTS' | 'OVERDUE' | 'APPROVED'
 
 const REJECT_REASONS = [
   'ราคาสูงเกินไป',
@@ -48,6 +51,14 @@ const REJECT_REASONS = [
   'ลูกค้าเลือกซื้อเครื่องใหม่คุ้มกว่า',
   'ติดต่อลูกค้าไม่ได้ / ยกเลิกการซ่อม',
   'ซ่อมไม่ได้ / ไม่มีอะไหล่ทดแทน',
+]
+
+const REVISION_REASONS = [
+  'ลืมกรอกผลการตรวจสอบ / วิธีแก้ไข',
+  'ยังไม่บันทึก Serial No. เครื่อง',
+  'ยังไม่คืนอะไหล่ที่เหลือกลับสต๊อก',
+  'ต้องตรวจสอบอาการรั่ว/ทดสอบเครื่องซ้ำ',
+  'ข้อมูลไม่ครบถ้วน กรุณาตรวจสอบอีกครั้ง',
 ]
 
 function getWaitingDays(iso?: string): number {
@@ -62,19 +73,32 @@ function fmtMoney(n: number): string {
 }
 
 function ApprovalsPage() {
-  const { jobs, inventory, changeStatus } = useAppStore()
+  const { jobs, inventory, changeStatus, profileName, currentUser } = useAppStore()
+
+  // เฉพาะผู้ดูแลระบบ (ADMIN) หรือผู้ที่ผู้ดูแลระบบอนุญาต (can_approve) เท่านั้นที่อนุมัติงานได้
+  const canApprove =
+    currentUser?.role === 'ADMIN' ||
+    Boolean((currentUser as { canApprove?: boolean; can_approve?: boolean } | null)?.canApprove) ||
+    Boolean((currentUser as { canApprove?: boolean; can_approve?: boolean } | null)?.can_approve)
+
+  const [mainTab, setMainTab] = React.useState<MainTab>('QUOTE')
   const [search, setSearch] = React.useState('')
-  const [tab, setTab] = React.useState<FilterTab>('ALL')
+  const [quoteTab, setQuoteTab] = React.useState<QuoteFilterTab>('ALL')
   const [copiedId, setCopiedId] = React.useState<string | null>(null)
   const [updatingId, setUpdatingId] = React.useState<string | null>(null)
 
-  // State สำหรับ Popup ถามเหตุผลเมื่อกด "ไม่ซ่อม"
+  // State สำหรับ Popup ถามเหตุผลเมื่อกด "ไม่ซ่อม" (แท็บ Quote)
   const [rejectTarget, setRejectTarget] = React.useState<RepairJob | null>(null)
   const [rejectReason, setRejectReason] = React.useState('')
   const [rejectSubmitting, setRejectSubmitting] = React.useState(false)
 
-  // ดึงใบงานที่เกี่ยวกับการเสนอเปลี่ยนอะไหล่ / รออนุมัติ / รออะไหล่
-  const targetJobs = React.useMemo(() => {
+  // State สำหรับ Popup ส่งกลับแก้ไข (แท็บ Completion)
+  const [revisionTarget, setRevisionTarget] = React.useState<RepairJob | null>(null)
+  const [revisionReason, setRevisionReason] = React.useState('')
+  const [revisionSubmitting, setRevisionSubmitting] = React.useState(false)
+
+  // ใบงานสำหรับแท็บ 1: เสนอเปลี่ยนอะไหล่ / รออนุมัติ
+  const quoteJobs = React.useMemo(() => {
     return jobs.filter(
       (j) =>
         j.status === 'WAITING_APPROVAL' ||
@@ -83,7 +107,11 @@ function ApprovalsPage() {
     )
   }, [jobs])
 
-  // คำนวณยอดประเมินคร่าวๆ จากอะไหล่ในใบงาน
+  // ใบงานสำหรับแท็บ 2: รออนุมัติปิดงาน (ดึงงานที่กำลังดำเนินการมาให้ตรวจรับ)
+  const completionJobs = React.useMemo(() => {
+    return jobs.filter((j) => j.status === 'IN_PROGRESS')
+  }, [jobs])
+
   const getEstimatedTotal = React.useCallback(
     (job: RepairJob) => {
       return job.parts.reduce((sum, p) => {
@@ -112,18 +140,19 @@ function ApprovalsPage() {
       waitingPartsCount: waitingParts.length,
       overdueCount: overdue.length,
       approvedCount: approved.length,
+      completionCount: completionJobs.length,
       totalValue,
     }
-  }, [jobs, getEstimatedTotal])
+  }, [jobs, completionJobs.length, getEstimatedTotal])
 
-  const filteredJobs = React.useMemo(() => {
+  const filteredQuoteJobs = React.useMemo(() => {
     const q = search.trim().toLowerCase()
-    return targetJobs.filter((j) => {
-      if (tab === 'WAITING_APPROVAL' && j.status !== 'WAITING_APPROVAL') return false
-      if (tab === 'WAITING_PARTS' && j.status !== 'WAITING_PARTS') return false
-      if (tab === 'OVERDUE' && !(j.status === 'WAITING_APPROVAL' && getWaitingDays(j.receivedAt) >= 3))
+    return quoteJobs.filter((j) => {
+      if (quoteTab === 'WAITING_APPROVAL' && j.status !== 'WAITING_APPROVAL') return false
+      if (quoteTab === 'WAITING_PARTS' && j.status !== 'WAITING_PARTS') return false
+      if (quoteTab === 'OVERDUE' && !(j.status === 'WAITING_APPROVAL' && getWaitingDays(j.receivedAt) >= 3))
         return false
-      if (tab === 'APPROVED' && !(j.status === 'IN_PROGRESS' && j.parts.length > 0)) return false
+      if (quoteTab === 'APPROVED' && !(j.status === 'IN_PROGRESS' && j.parts.length > 0)) return false
 
       if (!q) return true
       const hay = [j.jobNo, j.customerName, j.phone, j.brand, j.model, j.symptom]
@@ -132,7 +161,20 @@ function ApprovalsPage() {
         .toLowerCase()
       return hay.includes(q)
     })
-  }, [targetJobs, tab, search])
+  }, [quoteJobs, quoteTab, search])
+
+  const filteredCompletionJobs = React.useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return completionJobs.filter((j) => {
+      if (!q) return true
+      const tech = j.technicianId ? profileName(j.technicianId) : ''
+      const hay = [j.jobNo, j.customerName, j.phone, j.brand, j.model, j.symptom, tech]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+      return hay.includes(q)
+    })
+  }, [completionJobs, search, profileName])
 
   const handleCopyLine = async (job: RepairJob) => {
     const partsText =
@@ -168,10 +210,18 @@ function ApprovalsPage() {
     }
   }
 
-  const handleApprove = async (job: RepairJob) => {
+  const handleApproveQuote = async (job: RepairJob) => {
+    if (!canApprove) {
+      toast.error('เฉพาะผู้ดูแลระบบหรือผู้ที่ได้รับอนุญาตเท่านั้นที่อนุมัติงานได้')
+      return
+    }
     setUpdatingId(job.id)
     try {
-      const res = await changeStatus(job.id, 'IN_PROGRESS', 'ลูกค้าอนุมัติซ่อม')
+      const res = await changeStatus(
+        job.id,
+        'IN_PROGRESS',
+        `ลูกค้าอนุมัติซ่อม (บันทึกโดย ${currentUser?.fullName || 'ผู้อนุมัติ'})`,
+      )
       if (!res.ok) return toast.error(res.error)
       toast.success(`อัปเดตใบงาน ${job.jobNo} เป็น “${STATUS_LABEL.IN_PROGRESS}” แล้ว`)
     } finally {
@@ -179,27 +229,72 @@ function ApprovalsPage() {
     }
   }
 
-  const handleConfirmReject = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!rejectTarget) return
-    const trimmed = rejectReason.trim()
-    if (!trimmed) {
-      toast.error('กรุณาระบุเหตุผลที่ไม่ซ่อม')
+  const handleApproveCompletion = async (job: RepairJob) => {
+    if (!canApprove) {
+      toast.error('เฉพาะผู้ดูแลระบบหรือผู้ที่ได้รับอนุญาตเท่านั้นที่อนุมัติปิดงานได้')
       return
     }
+    setUpdatingId(job.id)
+    try {
+      const res = await changeStatus(
+        job.id,
+        'COMPLETED',
+        `อนุมัติปิดงานโดย ${currentUser?.fullName || 'ผู้อนุมัติ'}`,
+      )
+      if (!res.ok) return toast.error(res.error)
+      toast.success(`อนุมัติปิดงาน ${job.jobNo} สำเร็จแล้ว`)
+    } finally {
+      setUpdatingId(null)
+    }
+  }
+
+  const handleConfirmReject = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!canApprove) {
+      toast.error('เฉพาะผู้ดูแลระบบหรือผู้ที่ได้รับอนุญาตเท่านั้นที่ยกเลิกงานได้')
+      return
+    }
+    if (!rejectTarget) return
+    const trimmed = rejectReason.trim()
+    if (!trimmed) return toast.error('กรุณาระบุเหตุผลที่ไม่ซ่อม')
     setRejectSubmitting(true)
     try {
       const res = await changeStatus(
         rejectTarget.id,
         'CANCELLED',
-        `ลูกค้าไม่ซ่อม: ${trimmed}`,
+        `ลูกค้าไม่ซ่อม: ${trimmed} (โดย ${currentUser?.fullName || 'ผู้อนุมัติ'})`,
       )
       if (!res.ok) return toast.error(res.error)
-      toast.success(`ยกเลิกใบงาน ${rejectTarget.jobNo} พร้อมบันทึกเหตุผลเรียบร้อยแล้ว`)
+      toast.success(`ยกเลิกใบงาน ${rejectTarget.jobNo} พร้อมบันทึกเหตุผลแล้ว`)
       setRejectTarget(null)
       setRejectReason('')
     } finally {
       setRejectSubmitting(false)
+    }
+  }
+
+  const handleConfirmRevision = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!canApprove) {
+      toast.error('เฉพาะผู้ดูแลระบบหรือผู้ที่ได้รับอนุญาตเท่านั้นที่ส่งกลับแก้ไขได้')
+      return
+    }
+    if (!revisionTarget) return
+    const trimmed = revisionReason.trim()
+    if (!trimmed) return toast.error('กรุณาระบุสิ่งที่ต้องการให้ช่างแก้ไข')
+    setRevisionSubmitting(true)
+    try {
+      const res = await changeStatus(
+        revisionTarget.id,
+        'IN_PROGRESS',
+        `⚠️ ส่งกลับแก้ไข: ${trimmed} (โดย ${currentUser?.fullName || 'ผู้อนุมัติ'})`,
+      )
+      if (!res.ok) return toast.error(res.error)
+      toast.success(`บันทึกหมายเหตุส่งกลับแก้ไขให้ช่างในใบงาน ${revisionTarget.jobNo} แล้ว`)
+      setRevisionTarget(null)
+      setRevisionReason('')
+    } finally {
+      setRevisionSubmitting(false)
     }
   }
 
@@ -208,7 +303,7 @@ function ApprovalsPage() {
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            REPAIR JOBS / เสนอเปลี่ยนอะไหล่
+            APPROVAL CENTER / ศูนย์อนุมัติงาน
           </p>
           <h1 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">
             เสนอเปลี่ยนอะไหล่ / รออนุมัติ
@@ -221,11 +316,52 @@ function ApprovalsPage() {
         </Button>
       </div>
 
+      {/* แท็บหลัก 2 ประเภท */}
+      <div className="flex flex-wrap gap-2 border-b border-border pb-2">
+        <button
+          type="button"
+          onClick={() => setMainTab('QUOTE')}
+          className={cn(
+            'inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-colors',
+            mainTab === 'QUOTE'
+              ? 'bg-primary text-primary-foreground shadow-xs'
+              : 'bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground',
+          )}
+        >
+          <FileText className="size-4" />
+          1. เสนอเปลี่ยนอะไหล่ (ก่อนซ่อม)
+          {kpi.waitingCount > 0 && (
+            <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[11px] font-bold text-white">
+              {kpi.waitingCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMainTab('COMPLETION')}
+          className={cn(
+            'inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-colors',
+            mainTab === 'COMPLETION'
+              ? 'bg-primary text-primary-foreground shadow-xs'
+              : 'bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground',
+          )}
+        >
+          <ClipboardCheck className="size-4" />
+          2. ตรวจรับ / อนุมัติปิดงาน (หลังซ่อม)
+          {kpi.completionCount > 0 && (
+            <span className="rounded-full bg-sky-600 px-2 py-0.5 text-[11px] font-bold text-white">
+              {kpi.completionCount}
+            </span>
+          )}
+        </button>
+      </div>
+
       {/* KPI Cards */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl border border-border bg-card p-4 shadow-xs">
           <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>รออนุมัติทั้งหมด</span>
+            <span>รออนุมัติเปลี่ยนอะไหล่</span>
             <Clock className="size-4 text-amber-500" />
           </div>
           <p className="mt-1.5 text-2xl font-bold">{kpi.waitingCount} ใบงาน</p>
@@ -249,230 +385,363 @@ function ApprovalsPage() {
 
         <div className="rounded-2xl border border-border bg-card p-4 shadow-xs">
           <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>รอตรวจรับ / ปิดงาน</span>
+            <ClipboardCheck className="size-4 text-sky-600" />
+          </div>
+          <p className="mt-1.5 text-2xl font-bold">{kpi.completionCount} ใบงาน</p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">กำลังดำเนินการ</p>
+        </div>
+
+        <div className="rounded-2xl border border-border bg-card p-4 shadow-xs">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>ยอดประเมินอะไหล่รวม</span>
             <FileText className="size-4 text-primary" />
           </div>
           <p className="mt-1.5 text-2xl font-bold">฿{fmtMoney(kpi.totalValue)}</p>
           <p className="mt-0.5 text-[11px] text-muted-foreground">เฉพาะใบงานสถานะรออนุมัติ</p>
         </div>
-
-        <div className="rounded-2xl border border-border bg-card p-4 shadow-xs">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>อนุมัติแล้ว / กำลังซ่อม</span>
-            <CheckCircle2 className="size-4 text-emerald-600" />
-          </div>
-          <p className="mt-1.5 text-2xl font-bold">{kpi.approvedCount} ใบงาน</p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">มีรายการเบิกอะไหล่แล้ว</p>
-        </div>
       </div>
 
-      {/* Search & Tabs */}
-      <Panel>
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div className="relative flex-1 max-w-md">
-            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="ค้นหาเลขใบงาน ชื่อลูกค้า เบอร์โทร รุ่นเครื่อง..."
-              className="pl-9"
-            />
+      {/* เนื้อหาแท็บ 1: เสนอเปลี่ยนอะไหล่ */}
+      {mainTab === 'QUOTE' && (
+        <Panel>
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div className="relative flex-1 max-w-md">
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="ค้นหาเลขใบงาน ชื่อลูกค้า เบอร์โทร รุ่นเครื่อง..."
+                className="pl-9"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  ['ALL', `ทั้งหมด (${quoteJobs.length})`],
+                  ['WAITING_APPROVAL', `รออนุมัติ (${kpi.waitingCount})`],
+                  ['OVERDUE', `รอเกิน 3 วัน (${kpi.overdueCount})`],
+                  ['WAITING_PARTS', `รออะไหล่ (${kpi.waitingPartsCount})`],
+                  ['APPROVED', `อนุมัติแล้ว (${kpi.approvedCount})`],
+                ] as Array<[QuoteFilterTab, string]>
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setQuoteTab(key)}
+                  className={cn(
+                    'rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                    quoteTab === key
+                      ? 'border-primary bg-primary text-primary-foreground'
+                      : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                ['ALL', `ทั้งหมด (${targetJobs.length})`],
-                ['WAITING_APPROVAL', `รออนุมัติ (${kpi.waitingCount})`],
-                ['OVERDUE', `รอเกิน 3 วัน (${kpi.overdueCount})`],
-                ['WAITING_PARTS', `รออะไหล่ (${kpi.waitingPartsCount})`],
-                ['APPROVED', `อนุมัติแล้ว (${kpi.approvedCount})`],
-              ] as Array<[FilterTab, string]>
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setTab(key)}
-                className={cn(
-                  'rounded-full border px-3 py-1 text-xs font-medium transition-colors',
-                  tab === key
-                    ? 'border-primary bg-primary text-primary-foreground'
-                    : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground',
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
+          <div className="mt-4 overflow-x-auto">
+            {filteredQuoteJobs.length === 0 ? (
+              <EmptyState
+                icon={FileText}
+                title="ไม่พบรายการเสนอเปลี่ยนอะไหล่"
+                description="ยังไม่มีใบงานในหมวดหมู่นี้ หรือไม่ตรงกับคำค้นหา"
+              />
+            ) : (
+              <table className="w-full min-w-[820px] border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border text-muted-foreground">
+                    <th className="py-2.5 pr-3 font-semibold">เลขที่ใบงาน</th>
+                    <th className="py-2.5 px-3 font-semibold">ลูกค้า / เบอร์โทร</th>
+                    <th className="py-2.5 px-3 font-semibold">รายการอะไหล่ที่เสนอเปลี่ยน</th>
+                    <th className="py-2.5 px-3 text-right font-semibold">ยอดประเมิน</th>
+                    <th className="py-2.5 px-3 font-semibold">สถานะ / ระยะเวลารอ</th>
+                    <th className="py-2.5 pl-3 text-right font-semibold">จัดการด่วน</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {filteredQuoteJobs.map((job) => {
+                    const days = getWaitingDays(job.receivedAt)
+                    const est = getEstimatedTotal(job)
+                    const isOverdue = job.status === 'WAITING_APPROVAL' && days >= 3
 
-        {/* Table */}
-        <div className="mt-4 overflow-x-auto">
-          {filteredJobs.length === 0 ? (
-            <EmptyState
-              icon={FileText}
-              title="ไม่พบรายการเสนอเปลี่ยนอะไหล่"
-              description="ยังไม่มีใบงานในหมวดหมู่นี้ หรือไม่ตรงกับคำค้นหา"
-            />
-          ) : (
-            <table className="w-full min-w-[820px] border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b border-border text-muted-foreground">
-                  <th className="py-2.5 pr-3 font-semibold">เลขที่ใบงาน</th>
-                  <th className="py-2.5 px-3 font-semibold">ลูกค้า / เบอร์โทร</th>
-                  <th className="py-2.5 px-3 font-semibold">รายการอะไหล่ที่เสนอเปลี่ยน</th>
-                  <th className="py-2.5 px-3 text-right font-semibold">ยอดประเมิน</th>
-                  <th className="py-2.5 px-3 font-semibold">สถานะ / ระยะเวลารอ</th>
-                  <th className="py-2.5 pl-3 text-right font-semibold">จัดการด่วน</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {filteredJobs.map((job) => {
-                  const days = getWaitingDays(job.receivedAt)
-                  const est = getEstimatedTotal(job)
-                  const isOverdue = job.status === 'WAITING_APPROVAL' && days >= 3
+                    return (
+                      <tr key={job.id} className="align-top hover:bg-muted/30">
+                        <td className="py-3 pr-3">
+                          <Link
+                            to="/jobs/$jobId"
+                            params={{ jobId: job.id }}
+                            className="font-bold text-primary hover:underline"
+                          >
+                            <JobNo>{job.jobNo}</JobNo>
+                          </Link>
+                          <p className="mt-0.5 text-[11px] font-medium">
+                            {job.brand} {job.model && job.model !== '-' ? job.model : ''}
+                          </p>
+                          <p className="text-[10px] text-muted-foreground">{fmtDateTime(job.receivedAt)}</p>
+                        </td>
 
-                  return (
-                    <tr key={job.id} className="align-top hover:bg-muted/30">
-                      <td className="py-3 pr-3">
-                        <Link
-                          to="/jobs/$jobId"
-                          params={{ jobId: job.id }}
-                          className="font-bold text-primary hover:underline"
-                        >
-                          <JobNo>{job.jobNo}</JobNo>
-                        </Link>
-                        <p className="mt-0.5 text-[11px] font-medium">
-                          {job.brand} {job.model && job.model !== '-' ? job.model : ''}
-                        </p>
-                        <p className="text-[10px] text-muted-foreground">{fmtDateTime(job.receivedAt)}</p>
-                      </td>
+                        <td className="py-3 px-3">
+                          <p className="font-semibold text-foreground">{job.customerName}</p>
+                          <a
+                            href={`tel:${job.phone}`}
+                            className="mt-0.5 inline-flex items-center gap-1 font-ticket text-primary hover:underline"
+                          >
+                            <PhoneCall className="size-3" /> {job.phone}
+                          </a>
+                        </td>
 
-                      <td className="py-3 px-3">
-                        <p className="font-semibold text-foreground">{job.customerName}</p>
-                        <a
-                          href={`tel:${job.phone}`}
-                          className="mt-0.5 inline-flex items-center gap-1 font-ticket text-primary hover:underline"
-                        >
-                          <PhoneCall className="size-3" /> {job.phone}
-                        </a>
-                      </td>
-
-                      <td className="py-3 px-3">
-                        {job.parts.length === 0 ? (
-                          <span className="text-muted-foreground">
-                            ยังไม่เบิก/ระบุอะไหล่ · <span className="italic">{job.symptom}</span>
-                          </span>
-                        ) : (
-                          <ul className="space-y-1">
-                            {job.parts.map((p, idx) => {
-                              const inv = inventory.find((x) => x.id === p.partId)
-                              const inStock = (inv?.onHand ?? 0) > 0
-                              return (
-                                <li key={idx} className="flex flex-wrap items-center gap-1.5">
-                                  <span>
-                                    • {inv?.name || 'อะไหล่'} x{p.qty}
-                                  </span>
-                                  <span
-                                    className={cn(
-                                      'rounded px-1.5 py-0.5 text-[10px] font-medium',
-                                      inStock
-                                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
-                                    )}
-                                  >
-                                    {inStock ? 'มีของ' : 'ต้องสั่ง'}
-                                  </span>
-                                </li>
-                              )
-                            })}
-                          </ul>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-3 text-right font-semibold">
-                        {est > 0 ? `฿${fmtMoney(est)}` : '—'}
-                      </td>
-
-                      <td className="py-3 px-3">
-                        <StatusBadge status={job.status} />
-                        <p
-                          className={cn(
-                            'mt-1 text-[11px]',
-                            isOverdue ? 'font-semibold text-destructive' : 'text-muted-foreground',
+                        <td className="py-3 px-3">
+                          {job.parts.length === 0 ? (
+                            <span className="text-muted-foreground">
+                              ยังไม่เบิก/ระบุอะไหล่ · <span className="italic">{job.symptom}</span>
+                            </span>
+                          ) : (
+                            <ul className="space-y-1">
+                              {job.parts.map((p, idx) => {
+                                const inv = inventory.find((x) => x.id === p.partId)
+                                const inStock = (inv?.onHand ?? 0) > 0
+                                return (
+                                  <li key={idx} className="flex flex-wrap items-center gap-1.5">
+                                    <span>
+                                      • {inv?.name || 'อะไหล่'} x{p.qty}
+                                    </span>
+                                    <span
+                                      className={cn(
+                                        'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                                        inStock
+                                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
+                                      )}
+                                    >
+                                      {inStock ? 'มีของ' : 'ต้องสั่ง'}
+                                    </span>
+                                  </li>
+                                )
+                              })}
+                            </ul>
                           )}
-                        >
-                          {days === 0 ? 'แจ้งวันนี้' : `ผ่านมา ${days} วัน`}
-                          {isOverdue ? ' (ตามด่วน)' : ''}
-                        </p>
-                      </td>
+                        </td>
 
-                      <td className="py-3 pl-3">
-                        <div className="flex flex-col items-end gap-1.5">
-                          <div className="flex items-center gap-1">
-                            <Button
-                              asChild
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="h-7 px-2 text-[11px]"
-                            >
-                              <Link to="/jobs/$jobId" params={{ jobId: job.id }}>
-                                <FileText className="mr-1 size-3" /> ใบเสนอราคา
-                              </Link>
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => handleCopyLine(job)}
-                              className="h-7 px-2.5 text-[11px] text-[#059b43] hover:bg-emerald-50"
-                            >
-                              {copiedId === job.id ? (
-                                <Check className="mr-1 size-3" />
-                              ) : (
-                                <Copy className="mr-1 size-3" />
-                              )}
-                              {copiedId === job.id ? 'คัดลอกแล้ว' : 'LINE'}
-                            </Button>
-                          </div>
+                        <td className="py-3 px-3 text-right font-semibold">
+                          {est > 0 ? `฿${fmtMoney(est)}` : '—'}
+                        </td>
 
-                          {job.status === 'WAITING_APPROVAL' && (
+                        <td className="py-3 px-3">
+                          <StatusBadge status={job.status} />
+                          <p
+                            className={cn(
+                              'mt-1 text-[11px]',
+                              isOverdue ? 'font-semibold text-destructive' : 'text-muted-foreground',
+                            )}
+                          >
+                            {days === 0 ? 'แจ้งวันนี้' : `ผ่านมา ${days} วัน`}
+                            {isOverdue ? ' (ตามด่วน)' : ''}
+                          </p>
+                        </td>
+
+                        <td className="py-3 pl-3">
+                          <div className="flex flex-col items-end gap-1.5">
                             <div className="flex items-center gap-1">
-                              <Button
-                                type="button"
-                                size="sm"
-                                disabled={updatingId === job.id}
-                                onClick={() => handleApprove(job)}
-                                className="h-7 bg-emerald-600 px-2 text-[11px] text-white hover:bg-emerald-700"
-                              >
-                                <CheckCircle2 className="mr-1 size-3" /> อนุมัติ
+                              <Button asChild type="button" variant="outline" size="sm" className="h-7 px-2 text-[11px]">
+                                <Link to="/jobs/$jobId" params={{ jobId: job.id }}>
+                                  <FileText className="mr-1 size-3" /> ใบเสนอราคา
+                                </Link>
                               </Button>
                               <Button
                                 type="button"
-                                variant="destructive"
+                                variant="outline"
                                 size="sm"
-                                disabled={updatingId === job.id}
-                                onClick={() => {
-                                  setRejectTarget(job)
-                                  setRejectReason('')
-                                }}
-                                className="h-7 px-2 text-[11px]"
+                                onClick={() => handleCopyLine(job)}
+                                className="h-7 px-2.5 text-[11px] text-[#059b43] hover:bg-emerald-50"
                               >
-                                <XCircle className="mr-1 size-3" /> ไม่ซ่อม
+                                {copiedId === job.id ? <Check className="mr-1 size-3" /> : <Copy className="mr-1 size-3" />}
+                                {copiedId === job.id ? 'คัดลอกแล้ว' : 'LINE'}
                               </Button>
                             </div>
+
+                            {job.status === 'WAITING_APPROVAL' && (
+                              canApprove ? (
+                                <div className="flex items-center gap-1">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    disabled={updatingId === job.id}
+                                    onClick={() => handleApproveQuote(job)}
+                                    className="h-7 bg-emerald-600 px-2 text-[11px] text-white hover:bg-emerald-700"
+                                  >
+                                    <CheckCircle2 className="mr-1 size-3" /> อนุมัติ
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="destructive"
+                                    size="sm"
+                                    disabled={updatingId === job.id}
+                                    onClick={() => {
+                                      setRejectTarget(job)
+                                      setRejectReason('')
+                                    }}
+                                    className="h-7 px-2 text-[11px]"
+                                  >
+                                    <XCircle className="mr-1 size-3" /> ไม่ซ่อม
+                                  </Button>
+                                </div>
+                              ) : (
+                                <span className="text-[10px] text-muted-foreground">
+                                  รอผู้ดูแลระบบ/ผู้ได้รับอนุญาต
+                                </span>
+                              )
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </Panel>
+      )}
+
+      {/* เนื้อหาแท็บ 2: ตรวจรับ / อนุมัติปิดงาน */}
+      {mainTab === 'COMPLETION' && (
+        <Panel>
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div className="relative flex-1 max-w-md">
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="ค้นหาเลขใบงาน ชื่อลูกค้า ช่างผู้ซ่อม รุ่นเครื่อง..."
+                className="pl-9"
+              />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {canApprove
+                ? 'คุณมีสิทธิ์ตรวจรับและอนุมัติปิดงานได้ทันที'
+                : 'เฉพาะผู้ดูแลระบบหรือผู้ที่ได้รับอนุญาตเท่านั้นที่อนุมัติปิดงานได้'}
+            </p>
+          </div>
+
+          <div className="mt-4 overflow-x-auto">
+            {filteredCompletionJobs.length === 0 ? (
+              <EmptyState
+                icon={ClipboardCheck}
+                title="ไม่มีงานที่รอตรวจรับปิดงาน"
+                description="งานที่ช่างกำลังดำเนินการซ่อมจะแสดงที่นี่เพื่อให้ตรวจสอบก่อนปิดงาน"
+              />
+            ) : (
+              <table className="w-full min-w-[820px] border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border text-muted-foreground">
+                    <th className="py-2.5 pr-3 font-semibold">เลขที่ใบงาน</th>
+                    <th className="py-2.5 px-3 font-semibold">ลูกค้า / ช่างผู้ซ่อม</th>
+                    <th className="py-2.5 px-3 font-semibold">อาการ / วิธีแก้ไขล่าสุด</th>
+                    <th className="py-2.5 px-3 text-center font-semibold">อะไหล่ที่ใช้</th>
+                    <th className="py-2.5 px-3 font-semibold">ระยะเวลา</th>
+                    <th className="py-2.5 pl-3 text-right font-semibold">ตรวจรับปิดงาน</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {filteredCompletionJobs.map((job) => {
+                    const days = getWaitingDays(job.receivedAt)
+                    const hasNotes = Boolean(job.diagnosis?.trim() || job.resolution?.trim() || job.result?.trim())
+                    return (
+                      <tr key={job.id} className="align-top hover:bg-muted/30">
+                        <td className="py-3 pr-3">
+                          <Link
+                            to="/jobs/$jobId"
+                            params={{ jobId: job.id }}
+                            className="font-bold text-primary hover:underline"
+                          >
+                            <JobNo>{job.jobNo}</JobNo>
+                          </Link>
+                          <p className="mt-0.5 text-[11px] font-medium">
+                            {job.brand} {job.model && job.model !== '-' ? job.model : ''}
+                          </p>
+                          <p className="text-[10px] text-muted-foreground">{fmtDateTime(job.receivedAt)}</p>
+                        </td>
+
+                        <td className="py-3 px-3">
+                          <p className="font-semibold text-foreground">{job.customerName}</p>
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">
+                            ช่าง: {job.technicianId ? profileName(job.technicianId) : 'ยังไม่ระบุ'}
+                          </p>
+                        </td>
+
+                        <td className="py-3 px-3 max-w-xs">
+                          <p className="text-foreground">อาการ: {job.symptom}</p>
+                          {hasNotes ? (
+                            <p className="mt-1 rounded bg-emerald-50 px-2 py-0.5 text-[11px] text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
+                              ✓ {job.result || job.resolution || job.diagnosis}
+                            </p>
+                          ) : (
+                            <p className="mt-1 text-[11px] text-amber-600">
+                              ⚠️ ช่างยังไม่บันทึกผลการตรวจสอบ/วิธีแก้ไข
+                            </p>
                           )}
-                        </div>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </Panel>
+                        </td>
+
+                        <td className="py-3 px-3 text-center">
+                          <span className="font-ticket font-semibold">{job.parts.length} รายการ</span>
+                        </td>
+
+                        <td className="py-3 px-3">
+                          <StatusBadge status={job.status} />
+                          <p className="mt-1 text-[11px] text-muted-foreground">
+                            {days === 0 ? 'แจ้งวันนี้' : `ผ่านมา ${days} วัน`}
+                          </p>
+                        </td>
+
+                        <td className="py-3 pl-3">
+                          <div className="flex flex-col items-end gap-1.5">
+                            {canApprove ? (
+                              <>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={updatingId === job.id}
+                                  onClick={() => handleApproveCompletion(job)}
+                                  className="h-7 bg-emerald-600 px-2.5 text-[11px] text-white hover:bg-emerald-700"
+                                >
+                                  <CheckCircle2 className="mr-1 size-3" /> อนุมัติปิดงาน
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={updatingId === job.id}
+                                  onClick={() => {
+                                    setRevisionTarget(job)
+                                    setRevisionReason('')
+                                  }}
+                                  className="h-7 border-amber-300 px-2.5 text-[11px] text-amber-800 hover:bg-amber-50"
+                                >
+                                  <RotateCcw className="mr-1 size-3" /> ส่งกลับแก้ไข
+                                </Button>
+                              </>
+                            ) : (
+                              <Button asChild variant="outline" size="sm" className="h-7 px-2.5 text-[11px]">
+                                <Link to="/jobs/$jobId" params={{ jobId: job.id }}>
+                                  ดูรายละเอียด
+                                </Link>
+                              </Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </Panel>
+      )}
 
       {/* Dialog ถามเหตุผลเมื่อกด "ไม่ซ่อม" */}
       <Dialog
@@ -526,18 +795,74 @@ function ApprovalsPage() {
               />
             </Field>
             <DialogFooter className="gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setRejectTarget(null)
-                  setRejectReason('')
-                }}
-              >
+              <Button type="button" variant="outline" onClick={() => setRejectTarget(null)}>
                 ปิด
               </Button>
               <Button type="submit" variant="destructive" disabled={rejectSubmitting}>
                 {rejectSubmitting ? 'กำลังบันทึก...' : 'ยืนยันไม่ซ่อม'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog ส่งกลับแก้ไข (Completion Approval) */}
+      <Dialog
+        open={Boolean(revisionTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRevisionTarget(null)
+            setRevisionReason('')
+          }
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              ส่งกลับแก้ไขใบงาน {revisionTarget ? <JobNo>{revisionTarget.jobNo}</JobNo> : null}
+            </DialogTitle>
+            <DialogDescription>
+              ระบุรายละเอียดที่ต้องการให้ช่างแก้ไขหรือกรอกเพิ่มเติม ระบบจะบันทึกไว้ในไทม์ไลน์ใบงานทันที
+            </DialogDescription>
+          </DialogHeader>
+          <form className="grid gap-3" onSubmit={handleConfirmRevision}>
+            <div>
+              <p className="mb-1.5 text-xs font-medium text-muted-foreground">เลือกข้อความด่วน:</p>
+              <div className="flex flex-wrap gap-1.5">
+                {REVISION_REASONS.map((tpl) => (
+                  <button
+                    key={tpl}
+                    type="button"
+                    onClick={() => setRevisionReason(tpl)}
+                    className={cn(
+                      'rounded-full border px-2.5 py-1 text-[11px] transition-colors',
+                      revisionReason === tpl
+                        ? 'border-amber-500 bg-amber-50 font-semibold text-amber-900'
+                        : 'border-border bg-muted/50 text-foreground hover:bg-muted',
+                    )}
+                  >
+                    {tpl}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <Field label="สิ่งที่ต้องแก้ไขเพิ่มเติม" htmlFor="revision-reason" required>
+              <Textarea
+                id="revision-reason"
+                rows={3}
+                autoFocus
+                value={revisionReason}
+                onChange={(e) => setRevisionReason(e.target.value)}
+                placeholder="เช่น กรุณากรอกผลการตรวจสอบและแนบรูปอะไหล่ที่เปลี่ยน..."
+                required
+              />
+            </Field>
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" onClick={() => setRevisionTarget(null)}>
+                ปิด
+              </Button>
+              <Button type="submit" disabled={revisionSubmitting} className="bg-amber-600 text-white hover:bg-amber-700">
+                {revisionSubmitting ? 'กำลังบันทึก...' : 'ส่งกลับแก้ไข'}
               </Button>
             </DialogFooter>
           </form>
