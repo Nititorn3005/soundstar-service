@@ -53,14 +53,9 @@ function UsersPage() {
   const handleToggleApprove = async (p: ProfileWithApprove, nextVal: boolean) => {
     setTogglingId(p.id)
     try {
-      const { supabase } = await import('@/lib/supabase')
-      const { error } = await supabase
-        .from('profiles')
-        .update({ can_approve: nextVal })
-        .eq('id', p.id)
-
-      if (error) {
-        toast.error(`บันทึกสิทธิ์ไม่สำเร็จ: ${error.message}`)
+      const res = await updateUser(p.id, { canApprove: nextVal } as Partial<Profile>)
+      if (!res.ok) {
+        toast.error(`บันทึกสิทธิ์ไม่สำเร็จ: ${res.error}`)
         return
       }
       toast.success(
@@ -68,7 +63,6 @@ function UsersPage() {
           ? `เปิดสิทธิ์อนุมัติงานให้ ${p.fullName} แล้ว`
           : `ปิดสิทธิ์อนุมัติงานของ ${p.fullName} แล้ว`,
       )
-      window.location.reload()
     } catch {
       toast.error('ไม่สามารถอัปเดตสิทธิ์ได้ กรุณาลองใหม่อีกครั้ง')
     } finally {
