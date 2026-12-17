@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { createFileRoute } from '@tanstack/react-router'
-import { KeyRound, Pencil, Search, UserPlus, Users } from 'lucide-react'
+import { KeyRound, Pencil, Search, ShieldCheck, UserPlus, Users } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { EmptyState, Field, PageHeader, RoleGate } from '@/components/app/shell'
@@ -32,23 +32,56 @@ export const Route = createFileRoute('/_app/users')({
 
 const ROLES: Role[] = ['ADMIN', 'FRONT', 'TECH']
 
+type ProfileWithApprove = Profile & {
+  canApprove?: boolean
+  can_approve?: boolean
+}
+
 function UsersPage() {
   const { profiles, currentUser, updateUser } = useAppStore()
   const [q, setQ] = React.useState('')
   const [dialog, setDialog] = React.useState<
     { kind: 'add' } | { kind: 'edit'; p: Profile } | { kind: 'reset'; p: Profile } | null
   >(null)
+  const [togglingId, setTogglingId] = React.useState<string | null>(null)
+
   const needle = q.trim().toLowerCase()
   const rows = profiles.filter(
     (p) => !needle || `${p.fullName} ${p.username}`.toLowerCase().includes(needle),
   )
+
+  const handleToggleApprove = async (p: ProfileWithApprove, nextVal: boolean) => {
+    setTogglingId(p.id)
+    try {
+      const { supabase } = await import('@/lib/supabase')
+      const { error } = await supabase
+        .from('profiles')
+        .update({ can_approve: nextVal })
+        .eq('id', p.id)
+
+      if (error) {
+        toast.error(`บันทึกสิทธิ์ไม่สำเร็จ: ${error.message}`)
+        return
+      }
+      toast.success(
+        nextVal
+          ? `เปิดสิทธิ์อนุมัติงานให้ ${p.fullName} แล้ว`
+          : `ปิดสิทธิ์อนุมัติงานของ ${p.fullName} แล้ว`,
+      )
+      window.location.reload()
+    } catch {
+      toast.error('ไม่สามารถอัปเดตสิทธิ์ได้ กรุณาลองใหม่อีกครั้ง')
+    } finally {
+      setTogglingId(null)
+    }
+  }
 
   return (
     <>
       <PageHeader
         eyebrow="Staff accounts"
         title="จัดการผู้ใช้งาน"
-        description="สร้างบัญชีพนักงาน กำหนดบทบาท และระงับการใช้งานได้จากหน้านี้ ทุกการเปลี่ยนแปลงถูกบันทึกในประวัติ"
+        description="สร้างบัญชีพนักงาน กำหนดบทบาท สิทธิ์อนุมัติงาน และระงับการใช้งานได้จากหน้านี้ ทุกการเปลี่ยนแปลงถูกบันทึกในประวัติ"
         actions={
           <Button size="lg" onClick={() => setDialog({ kind: 'add' })}>
             <UserPlus /> เพิ่มผู้ใช้งาน
@@ -57,7 +90,13 @@ function UsersPage() {
       />
       <div className="relative mb-4">
         <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ค้นหาชื่อหรือชื่อผู้ใช้" aria-label="ค้นหาผู้ใช้งาน" className="h-11 bg-card pl-9" />
+        <Input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="ค้นหาชื่อหรือชื่อผู้ใช้"
+          aria-label="ค้นหาผู้ใช้งาน"
+          className="h-11 bg-card pl-9"
+        />
       </div>
 
       {rows.length === 0 ? (
@@ -69,24 +108,60 @@ function UsersPage() {
               <TableRow>
                 <TableHead>ชื่อ-นามสกุล</TableHead>
                 <TableHead>บทบาท</TableHead>
+                <TableHead>สิทธิ์อนุมัติงาน</TableHead>
                 <TableHead className="hidden sm:table-cell">สร้างเมื่อ</TableHead>
                 <TableHead>สถานะ</TableHead>
                 <TableHead className="text-right"><span className="sr-only">การจัดการ</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((p) => {
+              {rows.map((rawP) => {
+                const p = rawP as ProfileWithApprove
                 const self = p.id === currentUser?.id
+                const isAdmin = p.role === 'ADMIN'
+                const hasApprove = isAdmin || Boolean(p.canApprove ?? p.can_approve)
+
                 return (
                   <TableRow key={p.id}>
                     <TableCell>
-                      <p className="font-medium">{p.fullName}{self && <span className="ml-1.5 text-xs text-muted-foreground">(คุณ)</span>}</p>
+                      <p className="font-medium">
+                        {p.fullName}
+                        {self && <span className="ml-1.5 text-xs text-muted-foreground">(คุณ)</span>}
+                      </p>
                       <p className="font-ticket text-xs text-muted-foreground">@{p.username}</p>
                     </TableCell>
                     <TableCell>
-                      <span className={cn('rounded-md px-2 py-0.5 text-xs', p.role === 'ADMIN' ? 'bg-primary text-primary-foreground' : p.role === 'TECH' ? 'bg-accent text-accent-foreground' : 'bg-secondary')}>
+                      <span
+                        className={cn(
+                          'rounded-md px-2 py-0.5 text-xs',
+                          p.role === 'ADMIN'
+                            ? 'bg-primary text-primary-foreground'
+                            : p.role === 'TECH'
+                              ? 'bg-accent text-accent-foreground'
+                              : 'bg-secondary',
+                        )}
+                      >
                         {ROLE_LABEL[p.role]}
                       </span>
+                    </TableCell>
+                    <TableCell>
+                      {isAdmin ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                          <ShieldCheck className="size-3.5" /> อนุมัติได้เสมอ
+                        </span>
+                      ) : (
+                        <label className="flex items-center gap-2 text-xs">
+                          <Switch
+                            checked={hasApprove}
+                            disabled={togglingId === p.id}
+                            aria-label={`สิทธิ์อนุมัติงานของ ${p.username}`}
+                            onCheckedChange={(v) => handleToggleApprove(p, v)}
+                          />
+                          <span className={cn(hasApprove ? 'font-medium text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground')}>
+                            {hasApprove ? 'อนุมัติได้' : 'ไม่ได้รับสิทธิ์'}
+                          </span>
+                        </label>
+                      )}
                     </TableCell>
                     <TableCell className="hidden text-xs sm:table-cell">{fmtDate(p.createdAt)}</TableCell>
                     <TableCell>
@@ -98,16 +173,35 @@ function UsersPage() {
                           onCheckedChange={async (v) => {
                             const res = await updateUser(p.id, { active: v })
                             if (!res.ok) return toast.error(res.error)
-                            toast.success(v ? `เปิดใช้งาน ${p.username} แล้ว` : `ระงับ ${p.username} แล้ว — ออกจากระบบทุกอุปกรณ์`)
+                            toast.success(
+                              v ? `เปิดใช้งาน ${p.username} แล้ว` : `ระงับ ${p.username} แล้ว — ออกจากระบบทุกอุปกรณ์`,
+                            )
                           }}
                         />
-                        <span className={cn(!p.active && 'text-destructive')}>{p.active ? 'ใช้งาน' : 'ระงับ'}</span>
+                        <span className={cn(!p.active && 'text-destructive')}>
+                          {p.active ? 'ใช้งาน' : 'ระงับ'}
+                        </span>
                       </label>
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end">
-                        <Button variant="ghost" size="icon" aria-label={`แก้ไข ${p.username}`} onClick={() => setDialog({ kind: 'edit', p })}><Pencil /></Button>
-                        <Button variant="ghost" size="icon" aria-label={`รีเซ็ตรหัสผ่าน ${p.username}`} disabled={self} onClick={() => setDialog({ kind: 'reset', p })}><KeyRound /></Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`แก้ไข ${p.username}`}
+                          onClick={() => setDialog({ kind: 'edit', p })}
+                        >
+                          <Pencil />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`รีเซ็ตรหัสผ่าน ${p.username}`}
+                          disabled={self}
+                          onClick={() => setDialog({ kind: 'reset', p })}
+                        >
+                          <KeyRound />
+                        </Button>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -175,7 +269,11 @@ function AddUserDialog({ onClose }: { onClose: () => void }) {
           </Field>
           <Field label="บทบาท" htmlFor="u-role" required>
             <select id="u-role" name="role" className="native-select" defaultValue="FRONT">
-              {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+              {ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {ROLE_LABEL[r]}
+                </option>
+              ))}
             </select>
           </Field>
           <Field label="สถานะบัญชี" htmlFor="u-active">
@@ -185,7 +283,9 @@ function AddUserDialog({ onClose }: { onClose: () => void }) {
             </label>
           </Field>
           <DialogFooter className="sm:col-span-2">
-            <Button type="submit" size="lg"><UserPlus /> สร้างบัญชี</Button>
+            <Button type="submit" size="lg">
+              <UserPlus /> สร้างบัญชี
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -227,11 +327,17 @@ function EditUserDialog({ p, onClose }: { p: Profile; onClose: () => void }) {
           </Field>
           <Field label="บทบาท" htmlFor="e-role" hint={self ? 'ไม่สามารถเปลี่ยนบทบาทของตัวเองได้' : undefined}>
             <select id="e-role" name="role" className="native-select" defaultValue={p.role} disabled={self}>
-              {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+              {ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {ROLE_LABEL[r]}
+                </option>
+              ))}
             </select>
           </Field>
           <DialogFooter>
-            <Button type="submit" size="lg">บันทึก</Button>
+            <Button type="submit" size="lg">
+              บันทึก
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -275,7 +381,9 @@ function ResetDialog({ p, onClose }: { p: Profile; onClose: () => void }) {
             <Input id="r-confirm" name="confirm" type="password" autoComplete="new-password" className="h-11" />
           </Field>
           <DialogFooter>
-            <Button type="submit" size="lg"><KeyRound /> รีเซ็ตรหัสผ่าน</Button>
+            <Button type="submit" size="lg">
+              <KeyRound /> รีเซ็ตรหัสผ่าน
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>
