@@ -320,12 +320,19 @@ function JobsList() {
   const attentionCount = jobs.filter((j) => isAttentionNeeded(j)).length
 
   const needle = q.trim().toLowerCase()
-  const rows = jobs.filter(
-    (j) =>
+  const rows = jobs.filter((j) => {
+    // ซ่อนใบงานที่อนุมัติปิด/ยกเลิกไปแล้ว เป็นค่าเริ่มต้น (ยกเว้นเลือกกรองสถานะนั้นๆ หรือพิมพ์ค้นหา)
+    const hideClosed = !status && !needle
+    if (hideClosed && (j.status === 'COMPLETED' || j.status === 'CANCELLED')) {
+      return false
+    }
+
+    return (
       (!status || j.status === status) &&
       (!onlyAttention || isAttentionNeeded(j)) &&
-      (!needle || getSearchableText(j).includes(needle)),
-  )
+      (!needle || getSearchableText(j).includes(needle))
+    )
+  })
 
   const handleBarcodeDetected = React.useCallback(
     (rawCode: string) => {
