@@ -85,7 +85,7 @@ export const NAV: NavItem[] = [
   { to: '/dashboard', label: 'แดชบอร์ด', icon: LayoutDashboard, roles: ALL },
   { to: '/jobs/new', label: 'รับแจ้งงานซ่อม', icon: PlusCircle, roles: ['ADMIN', 'FRONT'] },
   { to: '/jobs', label: 'รายการงานซ่อม', icon: ClipboardList, roles: ALL },
-  { to: '/approvals', label: 'เสนอเปลี่ยนอะไหล่ / รออนุมัติ', icon: FileText, roles: ALL },
+  { to: '/approvals', label: 'เสนอเปลี่ยนอะไหล่ / รออนุมัติ', icon: FileText, roles: ['ADMIN'] },
   { to: '/jobs/latest', label: 'รายละเอียดงานซ่อม', icon: FileSearch, roles: ALL },
   { to: '/inventory', label: 'สต๊อกอะไหล่', icon: Package, roles: ['ADMIN', 'TECH'] },
   { to: '/inventory/receive', label: 'รับอะไหล่เข้า', icon: ArrowDownToLine, roles: ['ADMIN'] },
@@ -189,7 +189,7 @@ export function NotificationBell({ className }: { className?: string }) {
       </button>
 
       {open && (
-        <div className="fixed left-4 right-4 top-16 z-50 rounded-2xl border border-border bg-card p-3 text-card-foreground shadow-xl lg:absolute lg:left-0 lg:right-auto lg:top-11 lg:w-80">
+        <div className="fixed left-4 right-4 top-16 z-50 rounded-2xl border border-border bg-card p-3 text-card-foreground shadow-xl lg:left-[17.5rem] lg:right-auto lg:top-4 lg:w-80">
           <div className="mb-2 flex items-center justify-between border-b border-border pb-2">
             <p className="text-xs font-bold">การแจ้งเตือน ({count})</p>
             <button
