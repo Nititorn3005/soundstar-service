@@ -1,12 +1,15 @@
 import * as React from 'react'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
 import {
+  AlertTriangle,
   ArrowDownToLine,
   ArrowUpFromLine,
   BarChart3,
+  Bell,
   BookOpen,
   Building2,
   ClipboardList,
+  Clock,
   FileSearch,
   FileText,
   History,
@@ -21,6 +24,7 @@ import {
   Sun,
   Users,
   WashingMachine,
+  XCircle,
   type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -43,7 +47,14 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { ROLE_LABEL, STATUS_LABEL, STATUS_TONE, type JobStatus, type Role } from '@/lib/domain'
+import {
+  ROLE_LABEL,
+  STATUS_LABEL,
+  STATUS_TONE,
+  isOverdue,
+  type JobStatus,
+  type Role,
+} from '@/lib/domain'
 import { useAppStore } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { validatePassword } from '@/lib/validation'
@@ -112,6 +123,135 @@ export function Brand({ className }: { className?: string }) {
         <span className="block text-xs opacity-70">ระบบบริหารงานซ่อม</span>
       </span>
     </span>
+  )
+}
+
+export function NotificationBell({ className }: { className?: string }) {
+  const { jobs, currentUser } = useAppStore()
+  const [open, setOpen] = React.useState(false)
+  const ref = React.useRef<HTMLDivElement>(null)
+
+  React.useEffect(() => {
+    const onClickOutside = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        setOpen(false)
+      }
+    }
+    if (open) document.addEventListener('mousedown', onClickOutside)
+    return () => document.removeEventListener('mousedown', onClickOutside)
+  }, [open])
+
+  const alerts = React.useMemo(() => {
+    if (!currentUser) return []
+    const isTech = currentUser.role === 'TECH'
+    const myJobs = isTech ? jobs.filter((j) => j.technicianId === currentUser.id) : jobs
+    const ONE_DAY_MS = 24 * 60 * 60 * 1000
+
+    return myJobs.filter((j) => {
+      // แจ้งเตือนงานที่ไม่อนุมัติ / ยกเลิกภายใน 24 ชม. ล่าสุด
+      if (j.status === 'CANCELLED') {
+        const lastCancel = Array.isArray(j.history)
+          ? [...j.history].reverse().find((h) => h.to === 'CANCELLED')
+          : undefined
+        if (lastCancel?.at && Date.now() - new Date(lastCancel.at).getTime() <= ONE_DAY_MS) {
+          return true
+        }
+        return false
+      }
+
+      if (j.status === 'COMPLETED') return false
+      if (isOverdue(j)) return true
+      if (j.status === 'WAITING_APPROVAL') return true
+      if (!isTech && j.status === 'WAITING_ASSIGN') return true
+      return isTech && (j.status === 'ASSIGNED' || j.status === 'IN_PROGRESS')
+    })
+  }, [jobs, currentUser])
+
+  const count = alerts.length
+
+  if (!currentUser) return null
+
+  return (
+    <div ref={ref} className={cn('relative', className)}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-label="การแจ้งเตือน"
+        title="การแจ้งเตือนงานซ่อม"
+        className="relative flex size-9 items-center justify-center rounded-xl border border-sidebar-border bg-sidebar-accent/70 text-sidebar-accent-foreground transition-colors hover:bg-sidebar-primary hover:text-sidebar-primary-foreground"
+      >
+        <Bell className="size-4" aria-hidden />
+        {count > 0 && (
+          <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 font-ticket text-[10px] font-bold text-white shadow-sm">
+            {count > 99 ? '99+' : count}
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <div className="fixed left-4 right-4 top-16 z-50 rounded-2xl border border-border bg-card p-3 text-card-foreground shadow-xl lg:absolute lg:left-0 lg:right-auto lg:top-11 lg:w-80">
+          <div className="mb-2 flex items-center justify-between border-b border-border pb-2">
+            <p className="text-xs font-bold">การแจ้งเตือน ({count})</p>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="text-[11px] text-muted-foreground hover:text-foreground"
+            >
+              ปิด
+            </button>
+          </div>
+
+          {alerts.length === 0 ? (
+            <p className="py-6 text-center text-xs text-muted-foreground">
+              ไม่มีงานแจ้งเตือนในขณะนี้
+            </p>
+          ) : (
+            <ul className="max-h-72 space-y-1.5 overflow-y-auto">
+              {alerts.slice(0, 20).map((j) => {
+                const overdue = isOverdue(j)
+                const isCancelled = j.status === 'CANCELLED'
+                return (
+                  <li key={j.id}>
+                    <Link
+                      to="/jobs/$jobId"
+                      params={{ jobId: j.id }}
+                      onClick={() => setOpen(false)}
+                      className="block rounded-xl p-2 text-xs transition-colors hover:bg-muted"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-ticket font-bold text-primary">{j.jobNo}</span>
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold',
+                            isCancelled
+                              ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200'
+                              : overdue
+                                ? 'bg-destructive/15 text-destructive'
+                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200',
+                          )}
+                        >
+                          {isCancelled ? (
+                            <XCircle className="size-2.5" aria-hidden />
+                          ) : overdue ? (
+                            <AlertTriangle className="size-2.5" aria-hidden />
+                          ) : (
+                            <Clock className="size-2.5" aria-hidden />
+                          )}
+                          {isCancelled ? 'ไม่อนุมัติ / ยกเลิก' : overdue ? 'เกินกำหนดนัด' : STATUS_LABEL[j.status]}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate text-muted-foreground">
+                        {j.customerName} · {j.symptom}
+                      </p>
+                    </Link>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -350,7 +490,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       `}</style>
 
       <aside className="no-print drum-rings sticky top-0 hidden h-screen flex-col gap-6 overflow-y-auto bg-sidebar p-4 text-sidebar-foreground lg:flex">
-        <Brand className="px-1 pt-2 text-sidebar-accent-foreground" />
+        <div className="flex items-center justify-between gap-2 px-1 pt-2">
+          <Brand className="text-sidebar-accent-foreground" />
+          <NotificationBell />
+        </div>
         <NavList onRequestLogout={() => setLogoutOpen(true)} />
         <UserChip
           onChangePassword={() => setPwOpen(true)}
@@ -363,7 +506,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <header className="no-print sticky top-0 z-30 flex items-center justify-between bg-sidebar px-4 py-3 text-sidebar-accent-foreground lg:hidden">
         <Brand />
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
+          <NotificationBell />
           <button
             type="button"
             onClick={toggleFont}
@@ -623,6 +767,10 @@ const STATUS_BADGE_STYLE: Record<string, { badge: string; dot: string }> = {
     dot: 'bg-sky-500 dark:bg-sky-400',
   },
   WAITING_PARTS: {
+    badge: 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/70 dark:text-amber-200 dark:border-amber-800',
+    dot: 'bg-amber-500 dark:bg-amber-400',
+  },
+  WAITING_APPROVAL: {
     badge: 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/70 dark:text-amber-200 dark:border-amber-800',
     dot: 'bg-amber-500 dark:bg-amber-400',
   },
