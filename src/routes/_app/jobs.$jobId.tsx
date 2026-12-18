@@ -135,6 +135,35 @@ function normalizePhoneDigits(phone?: string): string {
   return (phone || '').replace(/\D/g, '')
 }
 
+function cleanSerialCode(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+
+  // กรณีสแกนติด URL (เช่น QR Code ประกันเครื่อง) ให้ดึงค่า sn / serial จาก query param ถ้ามี
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const url = new URL(trimmed)
+      const paramSn =
+        url.searchParams.get('sn') ||
+        url.searchParams.get('serial') ||
+        url.searchParams.get('serialNo') ||
+        url.searchParams.get('s')
+      if (paramSn) return paramSn.trim().toUpperCase()
+      const lastSeg = url.pathname.split('/').filter(Boolean).pop()
+      if (lastSeg && lastSeg.length >= 5) return lastSeg.trim().toUpperCase()
+    } catch {
+      // ถ้า parse URL ไม่ได้ ให้ใช้ regex ด้านล่างต่อ
+    }
+  }
+
+  // ตัดคำนำหน้าอย่าง "S/N:", "SN:", "Serial:" และช่องว่างส่วนเกินออก
+  return trimmed
+    .replace(/^(s\/n|sn|serial\s*no\.?|serial)\s*[:#-]?\s*/i, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .toUpperCase()
+}
+
 function getJobItems(job: RepairJob): NormalizedJobItem[] {
   const rawItems = (job as RepairJob & { items?: Array<Record<string, unknown>> }).items
   if (Array.isArray(rawItems) && rawItems.length > 0) {
@@ -2052,7 +2081,11 @@ function BarcodeScannerDialog({
         }
 
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } },
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
           audio: false,
         })
 
@@ -2087,9 +2120,9 @@ function BarcodeScannerDialog({
           if (!videoRef.current || videoRef.current.readyState < 2) return
           try {
             const barcodes = await detector.detect(videoRef.current)
-            const found = barcodes.find((b) => b.rawValue && b.rawValue.trim())
+            const found = barcodes.find((b) => b.rawValue && cleanSerialCode(b.rawValue))
             if (found?.rawValue) {
-              const value = found.rawValue.trim()
+              const value = cleanSerialCode(found.rawValue)
               if (timer) window.clearInterval(timer)
               stream?.getTracks().forEach((t) => t.stop())
               onDetected(value)
@@ -2098,7 +2131,7 @@ function BarcodeScannerDialog({
           } catch {
             // ข้ามเฟรมที่อ่านไม่สำเร็จ
           }
-        }, 300)
+        }, 250)
       } catch {
         if (!cancelled) {
           setErrorMsg('ไม่สามารถเข้าถึงกล้องได้ (กรุณาอนุญาตสิทธิ์กล้อง หรือใช้ปืนยิงบาร์โค้ดในช่องด้านล่าง)')
@@ -2123,7 +2156,7 @@ function BarcodeScannerDialog({
             <ScanBarcode className="size-5 text-primary" /> สแกนบาร์โค้ด Serial No. เครื่อง
           </DialogTitle>
           <DialogDescription>
-            ส่องกล้องไปที่แถบบาร์โค้ดหรือ QR Code บนป้ายเนมเพลตของเครื่องซักผ้า/เครื่องใช้ไฟฟ้า
+            ส่องกล้องไปที่แถบบาร์โค้ดหรือ QR Code บนป้ายเนมเพลตของเครื่องซักผ้า/เครื่องใช้ไฟฟ้า (ระบบจะตัดคำนำหน้า S/N และ URL ให้อัตโนมัติ)
           </DialogDescription>
         </DialogHeader>
 
@@ -2147,7 +2180,7 @@ function BarcodeScannerDialog({
             className="flex gap-2"
             onSubmit={(e) => {
               e.preventDefault()
-              const val = manualCode.trim()
+              const val = cleanSerialCode(manualCode)
               if (!val) return
               onDetected(val)
               onOpenChange(false)
@@ -2376,7 +2409,7 @@ function EditCustomerDialog({
                   machineType: firstItem.machineType.trim(),
                   brand: firstItem.brand.trim(),
                   model: firstItem.model.trim(),
-                  serialNo: firstItem.serialNo.trim(),
+                  serialNo: cleanSerialCode(firstItem.serialNo),
                   symptom: firstItem.symptom.trim(),
                   details: firstItem.details.trim(),
                   note: String(f.get('note') || ''),
@@ -2385,7 +2418,7 @@ function EditCustomerDialog({
                     applianceType: it.machineType.trim(),
                     brand: it.brand.trim(),
                     model: it.model.trim(),
-                    serialNumber: it.serialNo.trim() || null,
+                    serialNumber: cleanSerialCode(it.serialNo) || null,
                     symptom: it.symptom.trim(),
                     details: it.details.trim() || null,
                   })),
