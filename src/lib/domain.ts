@@ -1,6 +1,6 @@
 import type { LucideIcon } from 'lucide-react'
 
-export type Role = 'ADMIN' | 'RECEPTION' | 'TECH'
+export type Role = 'ADMIN' | 'FRONT' | 'RECEPTION' | 'TECH'
 
 export interface Profile {
   id: string
@@ -11,6 +11,7 @@ export interface Profile {
 
 export const ROLE_LABEL: Record<Role | string, string> = {
   ADMIN: 'ผู้ดูแลระบบ',
+  FRONT: 'หน้าร้าน',
   RECEPTION: 'เจ้าหน้าที่รับงาน',
   TECH: 'ช่างซ่อม',
 }
