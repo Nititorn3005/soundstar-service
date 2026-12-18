@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { createFileRoute } from '@tanstack/react-router'
-import { KeyRound, Lock, Pencil, Search, ShieldCheck, UserPlus, Users } from 'lucide-react'
+import { KeyRound, Lock, Pencil, Search, ShieldCheck, Trash2, UserPlus, Users } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { EmptyState, Field, PageHeader, RoleGate } from '@/components/app/shell'
@@ -51,9 +51,14 @@ function UsersPage() {
   const { profiles, currentUser, updateUser } = useAppStore()
   const [q, setQ] = React.useState('')
   const [dialog, setDialog] = React.useState<
-    { kind: 'add' } | { kind: 'edit'; p: Profile } | { kind: 'reset'; p: Profile } | null
+    | { kind: 'add' }
+    | { kind: 'edit'; p: Profile }
+    | { kind: 'reset'; p: Profile }
+    | { kind: 'delete'; p: Profile }
+    | null
   >(null)
   const [togglingId, setTogglingId] = React.useState<string | null>(null)
+  const [togglingStatusId, setTogglingStatusId] = React.useState<string | null>(null)
 
   const canManageApprove = isOwnerProfile(currentUser as ProfileWithApprove | null | undefined)
 
@@ -69,20 +74,29 @@ function UsersPage() {
     }
     setTogglingId(p.id)
     try {
-      const res = await updateUser(p.id, { canApprove: nextVal } as Partial<Profile>)
-      if (!res.ok) {
-        toast.error(`บันทึกสิทธิ์ไม่สำเร็จ: ${res.error}`)
-        return
-      }
+      const res = await updateUser(p.id, { canApprove: nextVal })
+      if (!res.ok) return
       toast.success(
         nextVal
           ? `เปิดสิทธิ์อนุมัติงานให้ ${p.fullName} แล้ว`
           : `ปิดสิทธิ์อนุมัติงานของ ${p.fullName} แล้ว`,
       )
-    } catch {
-      toast.error('ไม่สามารถอัปเดตสิทธิ์ได้ กรุณาลองใหม่อีกครั้ง')
     } finally {
       setTogglingId(null)
+    }
+  }
+
+  const handleToggleActive = async (p: Profile, nextVal: boolean) => {
+    if (isOwnerProfile(p as ProfileWithApprove) && !canManageApprove) return
+    setTogglingStatusId(p.id)
+    try {
+      const res = await updateUser(p.id, { active: nextVal })
+      if (!res.ok) return
+      toast.success(
+        nextVal ? `เปิดใช้งาน ${p.username} แล้ว` : `ระงับ ${p.username} แล้ว — ปิดการเข้าสู่ระบบเรียบร้อย`,
+      )
+    } finally {
+      setTogglingStatusId(null)
     }
   }
 
@@ -91,7 +105,7 @@ function UsersPage() {
       <PageHeader
         eyebrow="Staff accounts"
         title="จัดการผู้ใช้งาน"
-        description={`สร้างบัญชีพนักงาน กำหนดบทบาท สิทธิ์อนุมัติงาน และระงับการใช้งานได้จากหน้านี้ (เฉพาะเจ้าของระบบ @${OWNER_USERNAME} ที่เปิด-ปิดสิทธิ์อนุมัติงานได้) ทุกการเปลี่ยนแปลงถูกบันทึกในประวัติ`}
+        description={`สร้างบัญชีพนักงาน กำหนดบทบาท สิทธิ์อนุมัติงาน และระงับ/ลบบัญชีได้จากหน้านี้ (เฉพาะเจ้าของระบบ @${OWNER_USERNAME} ที่เปิด-ปิดสิทธิ์อนุมัติงานและลบผู้ใช้ได้)`}
         actions={
           <Button size="lg" onClick={() => setDialog({ kind: 'add' })}>
             <UserPlus /> เพิ่มผู้ใช้งาน
@@ -158,7 +172,7 @@ function UsersPage() {
                               : 'bg-secondary',
                         )}
                       >
-                        {ROLE_LABEL[p.role]}
+                        {ROLE_LABEL[p.role] || p.role || 'ไม่ระบุ'}
                       </span>
                     </TableCell>
                     <TableCell>
@@ -198,16 +212,9 @@ function UsersPage() {
                       <label className="flex items-center gap-2 text-xs">
                         <Switch
                           checked={p.active}
-                          disabled={self || protectedOwner}
+                          disabled={self || protectedOwner || togglingStatusId === p.id}
                           aria-label={p.active ? `ระงับบัญชี ${p.username}` : `เปิดใช้งานบัญชี ${p.username}`}
-                          onCheckedChange={async (v) => {
-                            if (protectedOwner) return
-                            const res = await updateUser(p.id, { active: v })
-                            if (!res.ok) return toast.error(res.error)
-                            toast.success(
-                              v ? `เปิดใช้งาน ${p.username} แล้ว` : `ระงับ ${p.username} แล้ว — ออกจากระบบทุกอุปกรณ์`,
-                            )
-                          }}
+                          onCheckedChange={(v) => handleToggleActive(p, v)}
                         />
                         <span className={cn(!p.active && 'text-destructive')}>
                           {p.active ? 'ใช้งาน' : 'ระงับ'}
@@ -234,6 +241,18 @@ function UsersPage() {
                         >
                           <KeyRound />
                         </Button>
+                        {canManageApprove && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            aria-label={`ลบ ${p.username}`}
+                            disabled={self || rowIsOwner}
+                            onClick={() => setDialog({ kind: 'delete', p })}
+                          >
+                            <Trash2 />
+                          </Button>
+                        )}
                       </div>
                     </TableCell>
                   </TableRow>
@@ -245,8 +264,15 @@ function UsersPage() {
       )}
 
       {dialog?.kind === 'add' && <AddUserDialog onClose={() => setDialog(null)} />}
-      {dialog?.kind === 'edit' && <EditUserDialog p={dialog.p} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'edit' && (
+        <EditUserDialog
+          p={dialog.p}
+          canPromoteAdmin={canManageApprove}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {dialog?.kind === 'reset' && <ResetDialog p={dialog.p} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'delete' && <DeleteUserDialog p={dialog.p} onClose={() => setDialog(null)} />}
     </>
   )
 }
@@ -325,9 +351,18 @@ function AddUserDialog({ onClose }: { onClose: () => void }) {
   )
 }
 
-function EditUserDialog({ p, onClose }: { p: Profile; onClose: () => void }) {
+function EditUserDialog({
+  p,
+  canPromoteAdmin,
+  onClose,
+}: {
+  p: Profile
+  canPromoteAdmin: boolean
+  onClose: () => void
+}) {
   const { updateUser, currentUser } = useAppStore()
   const self = p.id === currentUser?.id
+  const defaultRole: Role = ROLES.includes(p.role) ? p.role : 'FRONT'
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
@@ -346,7 +381,7 @@ function EditUserDialog({ p, onClose }: { p: Profile; onClose: () => void }) {
             }
             if (!self) patch.role = f.get('role') as Role
             const res = await updateUser(p.id, patch)
-            if (!res.ok) return toast.error(res.error)
+            if (!res.ok) return
             toast.success('บันทึกข้อมูลแล้ว')
             onClose()
           }}
@@ -358,9 +393,9 @@ function EditUserDialog({ p, onClose }: { p: Profile; onClose: () => void }) {
             <Input id="e-phone" name="phone" defaultValue={p.phone} className="h-11 font-ticket" />
           </Field>
           <Field label="บทบาท" htmlFor="e-role" hint={self ? 'ไม่สามารถเปลี่ยนบทบาทของตัวเองได้' : undefined}>
-            <select id="e-role" name="role" className="native-select" defaultValue={p.role} disabled={self}>
+            <select id="e-role" name="role" className="native-select" defaultValue={defaultRole} disabled={self}>
               {ROLES.map((r) => (
-                <option key={r} value={r}>
+                <option key={r} value={r} disabled={r === 'ADMIN' && p.role !== 'ADMIN' && !canPromoteAdmin}>
                   {ROLE_LABEL[r]}
                 </option>
               ))}
@@ -418,6 +453,47 @@ function ResetDialog({ p, onClose }: { p: Profile; onClose: () => void }) {
             </Button>
           </DialogFooter>
         </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function DeleteUserDialog({ p, onClose }: { p: Profile; onClose: () => void }) {
+  const { deleteUser } = useAppStore()
+  const [deleting, setDeleting] = React.useState(false)
+  return (
+    <Dialog open onOpenChange={(o) => !o && !deleting && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>ลบผู้ใช้งาน</DialogTitle>
+          <DialogDescription>
+            ยืนยันการลบบัญชี <strong>{p.fullName}</strong> (<span className="font-ticket">@{p.username}</span>)?
+            บัญชีนี้จะถูกนำออกจากรายชื่อและไม่สามารถเข้าสู่ระบบได้อีก (ประวัติใบงานเก่าที่ผูกกับชื่อนี้จะยังอยู่ครบ)
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter className="gap-2">
+          <Button type="button" variant="outline" disabled={deleting} onClick={onClose}>
+            ยกเลิก
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={deleting}
+            onClick={async () => {
+              setDeleting(true)
+              try {
+                const res = await deleteUser(p.id)
+                if (!res.ok) return
+                toast.success(`ลบบัญชี ${p.username} เรียบร้อย`)
+                onClose()
+              } finally {
+                setDeleting(false)
+              }
+            }}
+          >
+            <Trash2 /> {deleting ? 'กำลังลบ...' : 'ยืนยันลบ'}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )
