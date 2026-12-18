@@ -12,6 +12,7 @@ import {
   saveInventoryItem,
   createStaffUser,
   updateStaffUser,
+  deleteStaffUser,
   resetStaffPassword,
   saveCompany,
 } from "./data.functions";
@@ -68,7 +69,11 @@ type AppStore = {
     item: Omit<InventoryItem, "id"> & { id?: string },
   ) => Promise<Result>;
   createUser: (input: NewUserInput) => Promise<Result<Profile>>;
-  updateUser: (id: string, patch: Partial<Profile>) => Promise<Result>;
+  updateUser: (
+    id: string,
+    patch: Partial<Profile> & { canApprove?: boolean },
+  ) => Promise<Result>;
+  deleteUser: (id: string) => Promise<Result>;
   resetUserPassword: (
     id: string,
     password: string,
@@ -400,9 +405,31 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         }
         void refresh().catch(() => {});
         return result;
-      } catch {
+      } catch (error) {
+        console.error("[updateUser] error:", error);
         setProfiles(oldProfiles);
         const err = "อัปเดตผู้ใช้งานไม่สำเร็จ";
+        toast.error(err);
+        return fail(err);
+      }
+    },
+
+    async deleteUser(id) {
+      const oldProfiles = [...profiles];
+      setProfiles(profiles.filter((p) => p.id !== id));
+      try {
+        const result = await deleteStaffUser({ data: { id } });
+        if (!result.ok) {
+          setProfiles(oldProfiles);
+          toast.error(result.error || "ลบผู้ใช้งานไม่สำเร็จ");
+          return result;
+        }
+        void refresh().catch(() => {});
+        return result;
+      } catch (error) {
+        console.error("[deleteUser] error:", error);
+        setProfiles(oldProfiles);
+        const err = "ลบผู้ใช้งานไม่สำเร็จ";
         toast.error(err);
         return fail(err);
       }
