@@ -31,6 +31,13 @@ type Row = Record<string, unknown>;
 
 const fail = (error: string): Result<never> => ({ ok: false, error });
 const dbError = "บันทึกข้อมูลไม่สำเร็จ กรุณาลองใหม่";
+const OWNER_USERNAME = "nititorn01";
+
+function isOwnerRow(row: Row | null | undefined): boolean {
+  if (!row) return false;
+  if (typeof row.is_owner === "boolean") return row.is_owner;
+  return String(row.username ?? "").trim().toLowerCase() === OWNER_USERNAME;
+}
 
 async function viewerWithRole(roles?: Role[]) {
   const viewer = await requireViewer();
@@ -102,7 +109,22 @@ export const getAppData = createServerFn({ method: "GET" }).handler(
     )
       throw new Error("โหลดข้อมูลระบบไม่สำเร็จ");
 
-    const profiles: Profile[] = (profilesResult.data ?? []).map(toProfile);
+    const profiles: Profile[] = (profilesResult.data ?? []).map((r) => {
+      const row = r as Row;
+      const mapped = toProfile(r);
+      const canApprove = Boolean(
+        row.can_approve_close ??
+          row.can_approve ??
+          (mapped as Profile & { canApprove?: boolean }).canApprove,
+      );
+      const isOwner = isOwnerRow(row);
+      return {
+        ...mapped,
+        canApprove,
+        isOwner,
+      } as Profile;
+    });
+    const currentUser = profiles.find((p) => p.id === profile.id) ?? profile;
     const items: InventoryItem[] = (itemsResult.data ?? []).map((r) =>
       toItem(r, profile.role === "ADMIN"),
     );
@@ -118,7 +140,7 @@ export const getAppData = createServerFn({ method: "GET" }).handler(
     const jobs = jobRows.map((r) => toJob(r, jobParts.get(r.id) ?? []));
 
     return {
-      currentUser: profile,
+      currentUser,
       company: toCompany(companyResult.data),
       profiles,
       jobs,
@@ -768,57 +790,226 @@ export const updateStaffUser = createServerFn({ method: "POST" })
       id: z.string().uuid(),
       patch: z.object({
         fullName: z.string().max(120).optional(),
-        phone: z.string().max(40).optional(),
+        phone: z.string().max(40).nullish(),
         role: z.enum(["ADMIN", "FRONT", "TECH"]).optional(),
         active: z.boolean().optional(),
+        canApprove: z.boolean().optional(),
       }),
     }),
   )
   .handler(async ({ data }): Promise<Result> => {
     try {
       const { profile: actor } = await viewerWithRole(["ADMIN"]);
+      const admin = supabaseAdmin();
+
+      const [{ data: actorRow }, { data: target, error: targetError }] =
+        await Promise.all([
+          admin
+            .from("profiles")
+            .select("*")
+            .eq("id", actor.id)
+            .is("deleted_at", null)
+            .maybeSingle(),
+          admin
+            .from("profiles")
+            .select("*")
+            .eq("id", data.id)
+            .is("deleted_at", null)
+            .maybeSingle(),
+        ]);
+
+      if (targetError || !target) return fail("ไม่พบผู้ใช้งาน");
+
+      const actorIsOwner = isOwnerRow(actorRow as Row | null);
+      const targetIsOwner = isOwnerRow(target as Row);
+
       if (
         data.id === actor.id &&
-        (data.patch.role || data.patch.active === false)
-      )
+        (data.patch.role !== undefined || data.patch.active === false)
+      ) {
         return fail("ไม่สามารถเปลี่ยนบทบาทหรือระงับบัญชีของตัวเองได้");
-      const admin = supabaseAdmin();
-      const { data: target, error: targetError } = await admin
-        .from("profiles")
-        .select("id, role, is_active")
-        .eq("id", data.id)
-        .is("deleted_at", null)
-        .maybeSingle();
-      if (targetError || !target) return fail("ไม่พบผู้ใช้งาน");
+      }
+
+      if (targetIsOwner && !actorIsOwner) {
+        return fail(
+          `เฉพาะเจ้าของระบบ (@${OWNER_USERNAME}) เท่านั้นที่แก้ไขบัญชีนี้ได้`,
+        );
+      }
+
+      if (data.patch.canApprove !== undefined && !actorIsOwner) {
+        return fail(
+          `เฉพาะเจ้าของระบบ (@${OWNER_USERNAME}) เท่านั้นที่เปิด-ปิดสิทธิ์อนุมัติงานได้`,
+        );
+      }
+
+      if (
+        data.patch.role === "ADMIN" &&
+        target.role !== "ADMIN" &&
+        !actorIsOwner
+      ) {
+        return fail(
+          `เฉพาะเจ้าของระบบ (@${OWNER_USERNAME}) เท่านั้นที่ตั้งบทบาทเป็นผู้ดูแลระบบได้`,
+        );
+      }
+
       if (
         target.role === "ADMIN" &&
         target.is_active &&
         ((data.patch.role && data.patch.role !== "ADMIN") ||
           data.patch.active === false)
       ) {
+        if (targetIsOwner) {
+          return fail("ไม่สามารถระงับหรือลดสิทธิ์บัญชีเจ้าของระบบได้");
+        }
         const { count } = await admin
           .from("profiles")
           .select("id", { count: "exact", head: true })
           .eq("role", "ADMIN")
           .eq("is_active", true)
           .is("deleted_at", null);
-        if ((count ?? 0) <= 1)
+        if ((count ?? 0) <= 1) {
           return fail("ไม่สามารถลดจำนวนผู้ดูแลระบบคนสุดท้ายได้");
+        }
       }
+
       const patch: Row = {};
-      if (data.patch.fullName !== undefined)
+      if (data.patch.fullName !== undefined) {
         patch.full_name = data.patch.fullName.trim();
-      if (data.patch.phone !== undefined)
-        patch.phone = data.patch.phone || null;
+      }
+      if (data.patch.phone !== undefined) {
+        patch.phone = data.patch.phone?.trim() || null;
+      }
       if (data.patch.role !== undefined) patch.role = data.patch.role;
       if (data.patch.active !== undefined) patch.is_active = data.patch.active;
+      if (data.patch.canApprove !== undefined) {
+        const targetRow = target as Row;
+        const approveCol =
+          "can_approve_close" in targetRow
+            ? "can_approve_close"
+            : "can_approve" in targetRow
+              ? "can_approve"
+              : null;
+        if (!approveCol) {
+          return fail("ไม่พบคอลัมน์ can_approve_close ในตาราง profiles");
+        }
+        patch[approveCol] = data.patch.canApprove;
+      }
+
+      if (Object.keys(patch).length === 0) {
+        return { ok: true, value: undefined };
+      }
+
       const { error } = await admin
         .from("profiles")
         .update(patch)
         .eq("id", data.id);
-      if (error) return fail(error.message || dbError);
+      if (error) {
+        console.error("[updateStaffUser] update error:", error);
+        return fail(error.message || dbError);
+      }
+
+      // บล็อกหรือปลดบล็อกการเข้าสู่ระบบใน Supabase Auth ให้ตรงกับสถานะบัญชี
+      if (data.patch.active !== undefined) {
+        const banRes = await admin.auth.admin
+          .updateUserById(data.id, {
+            ban_duration: data.patch.active ? "none" : "876000h",
+          })
+          .catch(() => null);
+        if (banRes?.error) {
+          console.error("[updateStaffUser] auth ban sync error:", banRes.error);
+        }
+      }
+
       return { ok: true, value: undefined };
     } catch (error) {
+      console.error("[updateStaffUser] catch:", error);
+      return fail(error instanceof Error ? error.message : dbError);
+    }
+  });
+
+export const deleteStaffUser = createServerFn({ method: "POST" })
+  .validator(z.object({ id: z.string().uuid() }))
+  .handler(async ({ data }): Promise<Result> => {
+    try {
+      const { profile: actor } = await viewerWithRole(["ADMIN"]);
+      if (data.id === actor.id) {
+        return fail("ไม่สามารถลบบัญชีของตัวเองได้");
+      }
+
+      const admin = supabaseAdmin();
+      const [{ data: actorRow }, { data: target, error: targetError }] =
+        await Promise.all([
+          admin
+            .from("profiles")
+            .select("*")
+            .eq("id", actor.id)
+            .is("deleted_at", null)
+            .maybeSingle(),
+          admin
+            .from("profiles")
+            .select("*")
+            .eq("id", data.id)
+            .is("deleted_at", null)
+            .maybeSingle(),
+        ]);
+
+      if (targetError || !target) return fail("ไม่พบผู้ใช้งาน");
+
+      const actorIsOwner = isOwnerRow(actorRow as Row | null);
+      const targetIsOwner = isOwnerRow(target as Row);
+
+      if (!actorIsOwner) {
+        return fail(
+          `เฉพาะเจ้าของระบบ (@${OWNER_USERNAME}) เท่านั้นที่ลบผู้ใช้งานได้`,
+        );
+      }
+      if (targetIsOwner) {
+        return fail("ไม่สามารถลบบัญชีเจ้าของระบบได้");
+      }
+
+      if (target.role === "ADMIN" && target.is_active) {
+        const { count } = await admin
+          .from("profiles")
+          .select("id", { count: "exact", head: true })
+          .eq("role", "ADMIN")
+          .eq("is_active", true)
+          .is("deleted_at", null);
+        if ((count ?? 0) <= 1) {
+          return fail("ไม่สามารถลบผู้ดูแลระบบคนสุดท้ายได้");
+        }
+      }
+
+      const targetRow = target as Row;
+      const deletePatch: Row = {
+        deleted_at: new Date().toISOString(),
+        is_active: false,
+      };
+      if ("can_approve_close" in targetRow) {
+        deletePatch.can_approve_close = false;
+      } else if ("can_approve" in targetRow) {
+        deletePatch.can_approve = false;
+      }
+
+      const { error } = await admin
+        .from("profiles")
+        .update(deletePatch)
+        .eq("id", data.id);
+      if (error) {
+        console.error("[deleteStaffUser] error:", error);
+        return fail(error.message || dbError);
+      }
+
+      // ระงับการเข้าสู่ระบบใน Auth โดยยังคงเก็บประวัติใบงานเก่าไว้
+      const banRes = await admin.auth.admin
+        .updateUserById(data.id, { ban_duration: "876000h" })
+        .catch(() => null);
+      if (banRes?.error) {
+        console.error("[deleteStaffUser] auth ban error:", banRes.error);
+      }
+
+      return { ok: true, value: undefined };
+    } catch (error) {
+      console.error("[deleteStaffUser] catch:", error);
       return fail(error instanceof Error ? error.message : dbError);
     }
   });
@@ -836,6 +1027,29 @@ export const resetStaffPassword = createServerFn({ method: "POST" })
       const { profile: actor } = await viewerWithRole(["ADMIN"]);
       if (data.id === actor.id)
         return fail("ไม่สามารถรีเซ็ตรหัสผ่านของตัวเองจากเมนูนี้ได้");
+
+      const admin = supabaseAdmin();
+      const [{ data: actorRow }, { data: target }] = await Promise.all([
+        admin
+          .from("profiles")
+          .select("*")
+          .eq("id", actor.id)
+          .is("deleted_at", null)
+          .maybeSingle(),
+        admin
+          .from("profiles")
+          .select("*")
+          .eq("id", data.id)
+          .is("deleted_at", null)
+          .maybeSingle(),
+      ]);
+      if (!target) return fail("ไม่พบผู้ใช้งาน");
+      if (isOwnerRow(target as Row) && !isOwnerRow(actorRow as Row | null)) {
+        return fail(
+          `เฉพาะเจ้าของระบบ (@${OWNER_USERNAME}) เท่านั้นที่รีเซ็ตรหัสผ่านบัญชีนี้ได้`,
+        );
+      }
+
       const errors = checkNewAccount({
         fullName: "ผู้ใช้",
         username: "validuser",
@@ -844,15 +1058,12 @@ export const resetStaffPassword = createServerFn({ method: "POST" })
       });
       if (errors.password || errors.confirm)
         return fail(errors.password ?? errors.confirm ?? "");
-      const { error } = await supabaseAdmin().auth.admin.updateUserById(
-        data.id,
-        {
-          password: data.password,
-          user_metadata: { must_change_password: true },
-        },
-      );
+      const { error } = await admin.auth.admin.updateUserById(data.id, {
+        password: data.password,
+        user_metadata: { must_change_password: true },
+      });
       if (error) return fail(dbError);
-      await supabaseAdmin()
+      await admin
         .from("profiles")
         .update({ must_change_password: true })
         .eq("id", data.id);
