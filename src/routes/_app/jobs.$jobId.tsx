@@ -349,6 +349,67 @@ function fmtMoney(n: number): string {
   return n.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
+function applyPrintLayout(el: HTMLElement, compact: number, fs: number) {
+  const c = Math.max(0, Math.min(1, compact))
+  const lerp = (start: number, end: number) => +(start + (end - start) * c).toFixed(2)
+  const fsRatio = Math.max(0, Math.min(1, (12 - fs) / (12 - 9)))
+  const logoH = +(lerp(54, 36) - fsRatio * 6).toFixed(2)
+
+  el.style.setProperty('--p-fs', `${fs.toFixed(2)}px`)
+  el.style.setProperty('--p-gap', `${lerp(8, 3)}px`)
+  el.style.setProperty('--p-pad', `${lerp(9, 3.5)}px`)
+  el.style.setProperty('--p-cell-y', `${lerp(6, 2)}px`)
+  el.style.setProperty('--p-line-pt', `${lerp(16, 8)}px`)
+  el.style.setProperty('--p-sig-gap', `${lerp(28, 14)}px`)
+  el.style.setProperty('--p-logo-h', `${Math.max(28, logoH)}px`)
+  el.style.setProperty('--p-lh', `${lerp(1.32, 1.18)}`)
+}
+
+function fitSheetToOnePageSync(el: HTMLElement | null) {
+  if (!el) return
+
+  // วัดพื้นที่ความสูงจริงของ A4 (297mm - ขอบบน/ล่าง 14mm = 283mm, เผื่อกันล้นไว้ที่ 274mm)
+  // ใช้ความกว้าง 190mm (แคบกว่า 194mm เล็กน้อย) กันตัวหนังสือตัดบรรทัดตอนพิมพ์จริงยาวกว่าตอนวัด
+  const probe = document.createElement('div')
+  probe.style.cssText =
+    'position:fixed;left:-10000px;top:0;width:190mm;height:274mm;visibility:hidden;pointer-events:none;'
+  document.body.appendChild(probe)
+  const maxHeight = probe.getBoundingClientRect().height || 1035
+  probe.remove()
+
+  const styleWithZoom = el.style as CSSStyleDeclaration & { zoom?: string }
+  styleWithZoom.zoom = ''
+  el.classList.add('print-measuring')
+  try {
+    const measureHeight = () => Math.max(el.scrollHeight, Math.ceil(el.getBoundingClientRect().height))
+
+    // เฟส 1: คงตัวอักษร 12px ไว้เต็มขนาด แล้วค่อยๆ บีบช่องว่าง/ขอบ/ช่องลายเซ็น/โลโก้ก่อน
+    let compact = 0
+    let fs = 12
+    applyPrintLayout(el, compact, fs)
+
+    while (measureHeight() > maxHeight && compact < 1) {
+      compact = Math.min(1, +(compact + 0.05).toFixed(2))
+      applyPrintLayout(el, compact, fs)
+    }
+
+    // เฟส 2: ถ้าบีบช่องว่างสุดแล้วยังล้น ค่อยลดขนาดตัวอักษรทีละ 0.25px ลงต่ำสุดที่ 9px
+    while (measureHeight() > maxHeight && fs > 9) {
+      fs = Math.max(9, +(fs - 0.25).toFixed(2))
+      applyPrintLayout(el, 1, fs)
+    }
+
+    // เฟส 3: กันพลาดขั้นสุดท้ายกรณีรายการเยอะมากจนลดถึง 9px แล้วยังเกิน 1 หน้า
+    const finalHeight = measureHeight()
+    if (finalHeight > maxHeight) {
+      const ratio = Math.max(0.55, Math.min(1, maxHeight / finalHeight))
+      styleWithZoom.zoom = ratio.toFixed(3)
+    }
+  } finally {
+    el.classList.remove('print-measuring')
+  }
+}
+
 function JobDetail() {
   const { jobId } = Route.useParams()
   const { jobs, currentUser } = useAppStore()
@@ -390,6 +451,8 @@ function JobView({ job }: { job: RepairJob }) {
   const [openMenu, setOpenMenu] = React.useState<'STATUS' | 'ACTION' | 'PRINT' | null>(null)
   const menuContainerRef = React.useRef<HTMLDivElement>(null)
   const repairNotesRef = React.useRef<HTMLDivElement>(null)
+  const printSheetRef = React.useRef<HTMLDivElement | null>(null)
+  const [printRequest, setPrintRequest] = React.useState<{ mode: 'FIELD' | 'QUOTE'; seq: number } | null>(null)
 
   React.useEffect(() => {
     if (!openMenu) return
@@ -408,6 +471,57 @@ function JobView({ job }: { job: RepairJob }) {
       document.removeEventListener('keydown', handleEsc)
     }
   }, [openMenu])
+
+  React.useEffect(() => {
+    const onBeforePrint = () => fitSheetToOnePageSync(printSheetRef.current)
+    window.addEventListener('beforeprint', onBeforePrint)
+    return () => window.removeEventListener('beforeprint', onBeforePrint)
+  }, [])
+
+  React.useEffect(() => {
+    if (!printRequest) return
+    let cancelled = false
+    const run = async () => {
+      // รอให้ React แสดงฟอร์มที่เลือกและปิด Dialog ใบเสนอราคาเสร็จก่อนวัดขนาด
+      await new Promise((r) => window.setTimeout(r, printRequest.mode === 'QUOTE' ? 220 : 80))
+      if (cancelled) return
+
+      if (document.fonts?.ready) {
+        await Promise.race([document.fonts.ready, new Promise((r) => window.setTimeout(r, 800))])
+      }
+      if (cancelled) return
+
+      const el = printSheetRef.current
+      if (el) {
+        const imgs = Array.from(el.querySelectorAll('img'))
+        await Promise.race([
+          Promise.all(
+            imgs.map((img) =>
+              img.complete
+                ? Promise.resolve()
+                : new Promise<void>((resolve) => {
+                    img.addEventListener('load', () => resolve(), { once: true })
+                    img.addEventListener('error', () => resolve(), { once: true })
+                  }),
+            ),
+          ),
+          new Promise((r) => window.setTimeout(r, 600)),
+        ])
+        if (cancelled) return
+        fitSheetToOnePageSync(el)
+      }
+
+      await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+      if (cancelled) return
+
+      window.print()
+      setPrintRequest(null)
+    }
+    run()
+    return () => {
+      cancelled = true
+    }
+  }, [printRequest])
 
   // ข้อมูลใบเสนอราคา (Quotation)
   const [quoteLines, setQuoteLines] = React.useState<QuoteLineItem[]>([])
@@ -586,17 +700,13 @@ function JobView({ job }: { job: RepairJob }) {
   const handlePrintField = () => {
     setOpenMenu(null)
     setPrintMode('FIELD')
-    setTimeout(() => {
-      window.print()
-    }, 150)
+    setPrintRequest({ mode: 'FIELD', seq: Date.now() })
   }
 
   const handlePrintQuote = () => {
     setPrintMode('QUOTE')
     setQuoteOpen(false)
-    setTimeout(() => {
-      window.print()
-    }, 400)
+    setPrintRequest({ mode: 'QUOTE', seq: Date.now() })
   }
 
   // แบบที่ 10: ไซเรนคู่ + เส้นคั่นบางๆ ตัดชื่อช่างออก และเว้น 1 บรรทัดว่างก่อนลิงก์
@@ -680,13 +790,216 @@ function JobView({ job }: { job: RepairJob }) {
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&display=swap');
 
+        .print-sheet {
+          --p-fs: 12px;
+          --p-gap: 8px;
+          --p-pad: 9px;
+          --p-cell-y: 6px;
+          --p-line-pt: 16px;
+          --p-sig-gap: 28px;
+          --p-logo-h: 54px;
+          --p-lh: 1.32;
+          font-family: 'Sarabun', 'TH Sarabun New', sans-serif !important;
+          font-size: var(--p-fs) !important;
+          line-height: var(--p-lh) !important;
+          color: #000000 !important;
+          background: #ffffff !important;
+          width: 100% !important;
+          box-sizing: border-box !important;
+        }
+        .print-sheet *, .print-sheet *::before, .print-sheet *::after {
+          box-sizing: border-box;
+        }
+        .print-sheet.print-measuring {
+          display: block !important;
+          position: fixed !important;
+          left: -10000px !important;
+          top: 0 !important;
+          width: 190mm !important;
+          max-width: 190mm !important;
+          visibility: hidden !important;
+          pointer-events: none !important;
+          background: #ffffff !important;
+          color: #000000 !important;
+          z-index: -1 !important;
+        }
+        .ps-header {
+          display: flex;
+          align-items: flex-start;
+          justify-content: space-between;
+          gap: 1em;
+          border-bottom: 2px solid #000;
+          padding-bottom: calc(var(--p-pad) * 0.75);
+        }
+        .ps-logo {
+          height: var(--p-logo-h);
+          width: auto;
+          object-fit: contain;
+        }
+        .ps-company-name { font-size: 1.58em; font-weight: 700; line-height: 1.18; margin: 0; }
+        .ps-company-en { font-size: 0.92em; font-weight: 600; color: #374151; margin: 0; }
+        .ps-small { font-size: 0.92em; line-height: 1.25; margin: 0; }
+        .ps-xs { font-size: 0.83em; margin: 0; }
+        .ps-doc-badge {
+          display: inline-block;
+          border: 2px solid #000;
+          padding: calc(var(--p-pad) * 0.45) 0.9em;
+          text-align: center;
+        }
+        .ps-doc-badge-gray { background: #f3f4f6; }
+        .ps-doc-title { font-size: 1.33em; font-weight: 700; line-height: 1.2; margin: 0; }
+        .ps-jobno { font-size: 1.25em; font-weight: 700; margin: calc(var(--p-gap) * 0.65) 0 0; }
+        .ps-qtno { font-size: 1.17em; font-weight: 700; margin: calc(var(--p-gap) * 0.65) 0 0; }
+        .ps-meta {
+          margin-top: var(--p-gap);
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 0.5em;
+          border: 1px solid #000;
+          background: #f3f4f6;
+          padding: calc(var(--p-pad) * 0.65) 0.7em;
+          font-size: 1em;
+        }
+        .ps-warranty-alert {
+          margin-top: var(--p-gap);
+          border: 2px solid #000;
+          background: #f3f4f6;
+          padding: calc(var(--p-pad) * 0.5) 0.7em;
+          font-size: 0.96em;
+        }
+        .ps-box {
+          margin-top: var(--p-gap);
+          border: 1px solid #000;
+          padding: var(--p-pad);
+          break-inside: avoid;
+          page-break-inside: avoid;
+        }
+        .ps-box-title {
+          border-bottom: 1px solid #000;
+          padding-bottom: calc(var(--p-pad) * 0.4);
+          font-size: 1.08em;
+          font-weight: 700;
+          margin: 0;
+        }
+        .ps-box-head-flex {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 0.5em;
+          border-bottom: 1px solid #000;
+          padding-bottom: calc(var(--p-pad) * 0.4);
+        }
+        .ps-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: calc(var(--p-gap) * 0.45) 1em; }
+        .ps-highlight-val { font-size: 1.17em; font-weight: 700; }
+        .ps-items-wrap { margin-top: calc(var(--p-gap) * 0.7); }
+        .ps-item-sep {
+          margin-top: calc(var(--p-gap) * 0.65);
+          padding-top: calc(var(--p-gap) * 0.65);
+          border-top: 1px dashed #9ca3af;
+        }
+        .ps-note-sep {
+          margin-top: calc(var(--p-gap) * 0.6);
+          padding-top: calc(var(--p-gap) * 0.5);
+          border-top: 1px solid #d1d5db;
+          font-size: 0.92em;
+        }
+        .ps-dotted {
+          margin-top: calc(var(--p-gap) * 0.3);
+          border-bottom: 1px dotted #000;
+          padding-top: var(--p-line-pt);
+        }
+        .ps-gap-top { margin-top: var(--p-gap); }
+        .ps-table {
+          width: 100%;
+          border-collapse: collapse;
+          border: 1px solid #000;
+          font-size: 0.92em;
+        }
+        .ps-table-quote { font-size: 1em; }
+        .ps-table th, .ps-table td {
+          border: 1px solid #000;
+          padding: var(--p-cell-y) 0.5em;
+          vertical-align: top;
+          overflow-wrap: anywhere;
+        }
+        .ps-table thead tr { background: #f3f4f6; }
+        .ps-table tr { break-inside: avoid; page-break-inside: avoid; }
+        .ps-blank-row td {
+          padding-top: calc(var(--p-cell-y) * 1.15);
+          padding-bottom: calc(var(--p-cell-y) * 1.15);
+        }
+        .ps-total-row { background: #f9fafb; font-weight: 700; }
+        .ps-total-quote { background: #f3f4f6; font-size: 1.08em; font-weight: 700; }
+        .ps-summary {
+          margin-top: var(--p-gap);
+          border-top: 1px solid #000;
+          padding-top: calc(var(--p-pad) * 0.65);
+          font-size: 0.96em;
+        }
+        .ps-terms {
+          margin-top: var(--p-gap);
+          border: 1px solid #000;
+          background: #f9fafb;
+          padding: calc(var(--p-pad) * 0.65) 0.75em;
+          font-size: 0.92em;
+          line-height: 1.28;
+          break-inside: avoid;
+          page-break-inside: avoid;
+        }
+        .ps-sig-grid-3 {
+          margin-top: var(--p-gap);
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 1em;
+          border: 1px solid #000;
+          padding: var(--p-pad);
+          text-align: center;
+          font-size: 0.96em;
+          break-inside: avoid;
+          page-break-inside: avoid;
+        }
+        .ps-sig-grid-2 {
+          margin-top: var(--p-gap);
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 1.5em;
+          border: 1px solid #000;
+          padding: var(--p-pad);
+          text-align: center;
+          font-size: 1em;
+          break-inside: avoid;
+          page-break-inside: avoid;
+        }
+        .ps-sig-line {
+          margin: var(--p-sig-gap) auto 0;
+          width: 80%;
+          border-bottom: 1px solid #000;
+        }
+        .ps-sig-line-quote {
+          margin: calc(var(--p-sig-gap) * 1.2) auto 0;
+          width: 75%;
+          border-bottom: 1px solid #000;
+        }
+        .ps-sig-name {
+          margin: calc(var(--p-gap) * 0.4) 0 0;
+          white-space: nowrap;
+          overflow: visible;
+        }
+        .ps-sig-date {
+          margin: calc(var(--p-gap) * 0.2) 0 0;
+          font-size: 0.88em;
+        }
+
         @media print {
           @page {
             size: A4 portrait;
-            margin: 8mm 10mm !important;
+            margin: 7mm 8mm !important;
           }
           html, body {
+            margin: 0 !important;
+            padding: 0 !important;
             height: auto !important;
+            min-height: 0 !important;
             overflow: visible !important;
             background: white !important;
             color: black !important;
@@ -694,52 +1007,57 @@ function JobView({ job }: { job: RepairJob }) {
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
           }
-          aside, nav, header, button, select, iframe, [class*="netlify"], [role="dialog"], [data-radix-portal], .no-print {
+          aside, nav, header, button, select, iframe, [class*="netlify"], [role="dialog"], [data-radix-portal], [data-sonner-toaster], .no-print {
             display: none !important;
           }
           main, [class*="sidebar"] {
             padding: 0 !important;
             margin: 0 !important;
+            min-height: 0 !important;
             background: white !important;
+          }
+          .print-sheet {
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
           }
         }
       `}</style>
 
       {/* ==================== ฟอร์มพิมพ์ 1: ใบช่างออกหน้างาน (FIELD) ==================== */}
       {printMode === 'FIELD' && (
-        <div className="hidden print:block text-black" style={{ fontFamily: "'Sarabun', sans-serif" }}>
-          <div className="flex items-start justify-between border-b-2 border-black pb-2">
+        <div ref={printSheetRef} className="print-sheet hidden print:block">
+          <div className="ps-header">
             <div className="flex items-start gap-3">
               <img
                 src="/logo.png"
                 alt="โลโก้บริษัท หาดใหญ่ซาวด์สตาร์ จำกัด"
-                className="h-14 w-auto object-contain"
+                className="ps-logo"
                 onError={(e) => {
                   e.currentTarget.style.display = 'none'
                 }}
               />
               <div>
-                <h1 className="text-[19px] font-bold leading-tight">{company.nameTh}</h1>
-                <p className="text-[11px] font-semibold text-gray-700">{company.nameEn}</p>
-                <p className="text-[11px] leading-snug">{company.address}</p>
-                <p className="text-[11px] font-semibold">โทร. {company.phones}</p>
+                <h1 className="ps-company-name">{company.nameTh}</h1>
+                <p className="ps-company-en">{company.nameEn}</p>
+                <p className="ps-small">{company.address}</p>
+                <p className="ps-small font-semibold">โทร. {company.phones}</p>
               </div>
             </div>
-            <div className="text-right shrink-0">
-              <div className="inline-block border-2 border-black px-3 py-1 text-center">
-                <p className="text-[16px] font-bold leading-tight">ใบปฏิบัติงานซ่อมหน้างาน</p>
-                <p className="text-[10px] tracking-wider uppercase">FIELD SERVICE JOB SHEET</p>
+            <div className="shrink-0 text-right">
+              <div className="ps-doc-badge">
+                <p className="ps-doc-title">ใบปฏิบัติงานซ่อมหน้างาน</p>
+                <p className="ps-xs uppercase tracking-wider">FIELD SERVICE JOB SHEET</p>
               </div>
-              <p className="mt-1.5 text-[15px] font-bold">
+              <p className="ps-jobno">
                 เลขที่ใบงาน: <span className="underline">{job.jobNo}</span>
               </p>
-              <p className="text-[11px]">
+              <p className="ps-small">
                 ความเร่งด่วน: <span className="font-bold">{URGENCY_LABEL[job.urgency]}</span>
               </p>
             </div>
           </div>
 
-          <div className="mt-2 grid grid-cols-3 border border-black bg-gray-100 px-2.5 py-1.5 text-[12px]">
+          <div className="ps-meta">
             <div>
               <span className="font-semibold">วันที่รับแจ้ง:</span> {fmtDateTime(job.receivedAt)} ({elapsedInfo.label})
             </div>
@@ -749,120 +1067,122 @@ function JobView({ job }: { job: RepairJob }) {
             </div>
             <div>
               <span className="font-semibold">ช่างผู้รับผิดชอบ:</span>{' '}
-              <span className="font-bold">{job.technicianId ? profileName(job.technicianId) : '..............................'}</span>
+              <span className="font-bold">{job.technicianId ? profileName(job.technicianId) : '........................'}</span>
             </div>
           </div>
 
           {warrantyMatches.length > 0 && (
-            <div className="mt-2 border-2 border-black bg-gray-100 px-2.5 py-1 text-[11.5px]">
+            <div className="ps-warranty-alert">
               <span className="font-bold">⚠️ แจ้งเตือนงานในประกันอะไหล่ 30 วัน:</span> ลูกค้ารายนี้เคยซ่อมเสร็จในใบงาน{' '}
               <span className="font-bold underline">{warrantyMatches[0].job.jobNo}</span> เมื่อ{' '}
               {fmtDateTime(warrantyMatches[0].completedAt)} (เหลือประกันอีก {warrantyMatches[0].remainingDays} วัน)
             </div>
           )}
 
-          <div className="mt-2 border border-black p-2.5">
-            <h2 className="border-b border-black pb-1 text-[13px] font-bold">1. ข้อมูลลูกค้าและสถานที่ปฏิบัติงาน</h2>
-            <div className="mt-1.5 grid grid-cols-2 gap-x-4 gap-y-1 text-[12px] leading-snug">
+          <div className="ps-box">
+            <h2 className="ps-box-title">1. ข้อมูลลูกค้าและสถานที่ปฏิบัติงาน</h2>
+            <div className="ps-grid-2 ps-items-wrap">
               <p>
                 <span className="font-semibold">ชื่อลูกค้า:</span>{' '}
-                <span className="text-[14px] font-bold">{job.customerName}</span>
+                <span className="ps-highlight-val">{job.customerName}</span>
               </p>
               <p>
                 <span className="font-semibold">เบอร์โทรศัพท์:</span>{' '}
-                <span className="text-[14px] font-bold">{job.phone}</span>
+                <span className="ps-highlight-val">{job.phone}</span>
                 {job.contactName ? <span className="ml-2">(ติดต่อ: {job.contactName})</span> : null}
               </p>
-              <p className="col-span-2">
+              <p className="col-span-2" style={{ overflowWrap: 'anywhere' }}>
                 <span className="font-semibold">ที่อยู่ / สถานที่ติดตั้ง:</span> {job.address}
               </p>
             </div>
           </div>
 
-          <div className="mt-2 border border-black p-2.5">
-            <h2 className="border-b border-black pb-1 text-[13px] font-bold">
+          <div className="ps-box">
+            <h2 className="ps-box-title">
               2. ข้อมูลเครื่องซ่อมและอาการเสีย ({jobItems.length} เครื่อง)
             </h2>
-            <div className="mt-1.5 space-y-2 text-[12px] leading-snug">
+            <div className="ps-items-wrap">
               {jobItems.map((it, idx) => (
-                <div key={it.id} className={cn(idx > 0 && 'border-t border-dashed border-gray-400 pt-1.5')}>
+                <div key={it.id} className={cn(idx > 0 && 'ps-item-sep')}>
                   <p>
                     {jobItems.length > 1 && <span className="font-bold">เครื่องที่ {idx + 1}: </span>}
                     <span className="font-semibold">ประเภท:</span> <span className="font-bold">{it.machineType}</span> ·{' '}
                     <span className="font-semibold">ยี่ห้อ/รุ่น:</span> <span className="font-bold">{formatBrandModel(it)}</span>
                     {it.serialNo && it.serialNo !== '-' ? <span className="ml-2">· S/N: {it.serialNo}</span> : null}
                   </p>
-                  <p>
+                  <p style={{ overflowWrap: 'anywhere' }}>
                     <span className="font-semibold">อาการเสียที่แจ้ง:</span>{' '}
                     <span className="font-bold underline">{it.symptom}</span>
-                    {it.details ? <span className="ml-2 text-[11px]">({it.details})</span> : null}
+                    {it.details ? <span className="ps-small ml-2">({it.details})</span> : null}
                   </p>
                 </div>
               ))}
               {job.note && (
-                <p className="border-t border-gray-300 pt-1 text-[11px]">
+                <p className="ps-note-sep" style={{ overflowWrap: 'anywhere' }}>
                   <span className="font-semibold">หมายเหตุใบงาน:</span> {job.note}
                 </p>
               )}
             </div>
           </div>
 
-          <div className="mt-2 border border-black p-2.5">
-            <div className="flex items-center justify-between border-b border-black pb-1">
-              <h2 className="text-[13px] font-bold">3. บันทึกการตรวจเช็กและการปฏิบัติงานของช่าง (สำหรับช่างกรอกหน้างาน)</h2>
-              <div className="text-[11px] font-semibold">
+          <div className="ps-box">
+            <div className="ps-box-head-flex">
+              <h2 className="ps-box-title" style={{ borderBottom: 'none', paddingBottom: 0 }}>
+                3. บันทึกการตรวจเช็กและการปฏิบัติงานของช่าง (สำหรับช่างกรอกหน้างาน)
+              </h2>
+              <div className="ps-small shrink-0 font-semibold">
                 เวลาเข้า: _____:_____ น. &nbsp;|&nbsp; เวลาเสร็จ: _____:_____ น.
               </div>
             </div>
 
-            <div className="mt-2 space-y-2 text-[12px]">
+            <div className="ps-gap-top">
               <div>
                 <p className="font-semibold">สาเหตุ / อาการเสียที่ตรวจพบจริง:</p>
-                <div className="mt-1 border-b border-dotted border-black pt-4" />
-                <div className="mt-1 border-b border-dotted border-black pt-4" />
+                <div className="ps-dotted" />
+                <div className="ps-dotted" />
               </div>
-              <div>
+              <div className="ps-gap-top">
                 <p className="font-semibold">รายละเอียดการซ่อม / การแก้ไข:</p>
-                <div className="mt-1 border-b border-dotted border-black pt-4" />
-                <div className="mt-1 border-b border-dotted border-black pt-4" />
+                <div className="ps-dotted" />
+                <div className="ps-dotted" />
               </div>
             </div>
 
-            <div className="mt-2.5">
-              <p className="mb-1 text-[12px] font-bold">รายการอะไหล่ที่เปลี่ยน / ค่าบริการหน้างาน:</p>
-              <table className="w-full border-collapse border border-black text-[11px]">
+            <div className="ps-gap-top">
+              <p className="font-bold" style={{ marginBottom: '0.3em' }}>รายการอะไหล่ที่เปลี่ยน / ค่าบริการหน้างาน:</p>
+              <table className="ps-table">
                 <thead>
-                  <tr className="bg-gray-100">
-                    <th className="w-10 border border-black py-1 text-center">ลำดับ</th>
-                    <th className="border border-black px-2 py-1 text-left">รายการอะไหล่ / รายละเอียดค่าบริการ</th>
-                    <th className="w-16 border border-black py-1 text-center">จำนวน</th>
-                    <th className="w-24 border border-black py-1 text-right px-2">ราคา/หน่วย</th>
-                    <th className="w-24 border border-black py-1 text-right px-2">จำนวนเงิน</th>
+                  <tr>
+                    <th className="text-center" style={{ width: '7%' }}>ลำดับ</th>
+                    <th className="text-left">รายการอะไหล่ / รายละเอียดค่าบริการ</th>
+                    <th className="text-center" style={{ width: '11%' }}>จำนวน</th>
+                    <th className="text-right" style={{ width: '15%' }}>ราคา/หน่วย</th>
+                    <th className="text-right" style={{ width: '15%' }}>จำนวนเงิน</th>
                   </tr>
                 </thead>
                 <tbody>
                   {[1, 2, 3, 4, 5].map((row) => (
-                    <tr key={row}>
-                      <td className="border border-black py-2 text-center">{row}</td>
-                      <td className="border border-black px-2 py-2"></td>
-                      <td className="border border-black py-2 text-center"></td>
-                      <td className="border border-black px-2 py-2 text-right"></td>
-                      <td className="border border-black px-2 py-2 text-right"></td>
+                    <tr key={row} className="ps-blank-row">
+                      <td className="text-center">{row}</td>
+                      <td />
+                      <td className="text-center" />
+                      <td className="text-right" />
+                      <td className="text-right" />
                     </tr>
                   ))}
-                  <tr className="bg-gray-50 font-bold">
-                    <td colSpan={4} className="border border-black px-2 py-1 text-right">
+                  <tr className="ps-total-row">
+                    <td colSpan={4} className="text-right">
                       รวมค่าใช้จ่ายทั้งสิ้น (บาท)
                     </td>
-                    <td className="border border-black px-2 py-1 text-right"></td>
+                    <td className="text-right" />
                   </tr>
                 </tbody>
               </table>
             </div>
 
-            <div className="mt-2.5 border-t border-black pt-2 text-[11.5px]">
-              <p className="font-bold mb-1">สรุปผลการปฏิบัติงาน:</p>
-              <div className="grid grid-cols-2 gap-1.5">
+            <div className="ps-summary">
+              <p className="font-bold" style={{ marginBottom: '0.3em' }}>สรุปผลการปฏิบัติงาน:</p>
+              <div className="ps-grid-2">
                 <div>☐ ซ่อมสำเร็จ / ทดสอบเครื่องใช้งานได้ปกติ</div>
                 <div>☐ รออะไหล่ / นัดเข้าดำเนินการซ่อมซ้ำ</div>
                 <div>☐ ยกเครื่องกลับซ่อมที่ศูนย์บริการ</div>
@@ -871,7 +1191,7 @@ function JobView({ job }: { job: RepairJob }) {
             </div>
           </div>
 
-          <div className="mt-2 border border-black bg-gray-50 px-2.5 py-1.5 text-[11px] leading-snug">
+          <div className="ps-terms">
             <p>
               <span className="font-bold">เงื่อนไขการรับประกัน:</span> อะไหล่แท้จาก{' '}
               <span className="font-bold underline">ศูนย์ {brandLabel}</span> รับประกัน 1 เดือน นับจากวันที่ส่งมอบงานซ่อม
@@ -879,26 +1199,26 @@ function JobView({ job }: { job: RepairJob }) {
             </p>
           </div>
 
-          <div className="mt-2.5 grid grid-cols-3 gap-4 border border-black p-2.5 text-center text-[11.5px]">
+          <div className="ps-sig-grid-3">
             <div>
               <p className="font-semibold">ผู้รับบริการ / ลูกค้า</p>
-              <div className="mx-auto mt-7 w-4/5 border-b border-black" />
-              <p className="mt-1">( ...................................................... )</p>
-              <p className="mt-0.5 text-[10.5px]">วันที่ ........ / ........ / ............</p>
+              <div className="ps-sig-line" />
+              <p className="ps-sig-name">( ............................ )</p>
+              <p className="ps-sig-date">วันที่ ...... / ...... / ..........</p>
             </div>
             <div>
               <p className="font-semibold">ช่างผู้เข้าปฏิบัติงาน</p>
-              <div className="mx-auto mt-7 w-4/5 border-b border-black" />
-              <p className="mt-1">
-                ( {job.technicianId ? profileName(job.technicianId) : '......................................................'} )
+              <div className="ps-sig-line" />
+              <p className="ps-sig-name">
+                ( {job.technicianId ? profileName(job.technicianId) : '............................'} )
               </p>
-              <p className="mt-0.5 text-[10.5px]">วันที่ ........ / ........ / ............</p>
+              <p className="ps-sig-date">วันที่ ...... / ...... / ..........</p>
             </div>
             <div>
               <p className="font-semibold">ผู้รับแจ้งงาน / เจ้าหน้าที่</p>
-              <div className="mx-auto mt-7 w-4/5 border-b border-black" />
-              <p className="mt-1">( {profileName(job.receivedBy)} )</p>
-              <p className="mt-0.5 text-[10.5px]">วันที่ ........ / ........ / ............</p>
+              <div className="ps-sig-line" />
+              <p className="ps-sig-name">( {profileName(job.receivedBy)} )</p>
+              <p className="ps-sig-date">วันที่ ...... / ...... / ..........</p>
             </div>
           </div>
         </div>
@@ -906,53 +1226,53 @@ function JobView({ job }: { job: RepairJob }) {
 
       {/* ==================== ฟอร์มพิมพ์ 2: ใบเสนอราคาประเมินค่าซ่อม (QUOTE) ==================== */}
       {printMode === 'QUOTE' && (
-        <div className="hidden print:block text-black" style={{ fontFamily: "'Sarabun', sans-serif" }}>
-          <div className="flex items-start justify-between border-b-2 border-black pb-2.5">
+        <div ref={printSheetRef} className="print-sheet hidden print:block">
+          <div className="ps-header">
             <div className="flex items-start gap-3">
               <img
                 src="/logo.png"
                 alt="โลโก้บริษัท หาดใหญ่ซาวด์สตาร์ จำกัด"
-                className="h-14 w-auto object-contain"
+                className="ps-logo"
                 onError={(e) => {
                   e.currentTarget.style.display = 'none'
                 }}
               />
               <div>
-                <h1 className="text-[19px] font-bold leading-tight">{company.nameTh}</h1>
-                <p className="text-[11px] font-semibold text-gray-700">{company.nameEn}</p>
-                <p className="text-[11px] leading-snug">{company.address}</p>
-                <p className="text-[11px] font-semibold">
+                <h1 className="ps-company-name">{company.nameTh}</h1>
+                <p className="ps-company-en">{company.nameEn}</p>
+                <p className="ps-small">{company.address}</p>
+                <p className="ps-small font-semibold">
                   โทร. {company.phones}
                   {company.taxId ? ` · เลขประจำตัวผู้เสียภาษี ${company.taxId}` : ''}
                 </p>
               </div>
             </div>
-            <div className="text-right shrink-0">
-              <div className="inline-block border-2 border-black bg-gray-100 px-3.5 py-1 text-center">
-                <p className="text-[16px] font-bold leading-tight">ใบเสนอราคา / ประเมินค่าซ่อม</p>
-                <p className="text-[10px] tracking-wider uppercase">REPAIR QUOTATION</p>
+            <div className="shrink-0 text-right">
+              <div className="ps-doc-badge ps-doc-badge-gray">
+                <p className="ps-doc-title">ใบเสนอราคา / ประเมินค่าซ่อม</p>
+                <p className="ps-xs uppercase tracking-wider">REPAIR QUOTATION</p>
               </div>
-              <p className="mt-1.5 text-[14px] font-bold">
+              <p className="ps-qtno">
                 เลขที่อ้างอิง: <span className="underline">QT-{job.jobNo}</span>
               </p>
-              <p className="text-[11px]">
+              <p className="ps-small">
                 วันที่เสนอราคา: {new Date().toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' })}
               </p>
-              <p className="text-[11px]">ยืนราคาภายใน: {quoteValidDays} วัน</p>
+              <p className="ps-small">ยืนราคาภายใน: {quoteValidDays} วัน</p>
             </div>
           </div>
 
-          <div className="mt-2.5 grid grid-cols-2 gap-3 border border-black p-2.5 text-[12px]">
+          <div className="ps-box ps-grid-2">
             <div>
-              <p className="font-bold border-b border-black pb-0.5 mb-1">ข้อมูลลูกค้า / ผู้ว่าจ้าง</p>
+              <p className="ps-box-title" style={{ fontSize: '1em', marginBottom: '0.3em' }}>ข้อมูลลูกค้า / ผู้ว่าจ้าง</p>
               <p><span className="font-semibold">ชื่อลูกค้า:</span> <span className="font-bold">{job.customerName}</span></p>
               <p><span className="font-semibold">โทรศัพท์:</span> {job.phone} {job.contactName ? `(ติดต่อ: ${job.contactName})` : ''}</p>
-              <p><span className="font-semibold">ที่อยู่:</span> {job.address}</p>
+              <p style={{ overflowWrap: 'anywhere' }}><span className="font-semibold">ที่อยู่:</span> {job.address}</p>
             </div>
             <div>
-              <p className="font-bold border-b border-black pb-0.5 mb-1">ข้อมูลเครื่องซ่อมที่ประเมิน ({jobItems.length} เครื่อง)</p>
+              <p className="ps-box-title" style={{ fontSize: '1em', marginBottom: '0.3em' }}>ข้อมูลเครื่องซ่อมที่ประเมิน ({jobItems.length} เครื่อง)</p>
               {jobItems.map((it, idx) => (
-                <p key={it.id} className="leading-snug">
+                <p key={it.id} style={{ overflowWrap: 'anywhere' }}>
                   {jobItems.length > 1 ? `${idx + 1}. ` : ''}
                   <span className="font-semibold">{it.machineType}</span> {formatBrandModel(it)}
                   {it.serialNo && it.serialNo !== '-' ? ` (S/N: ${it.serialNo})` : ''} — อาการ: {it.symptom}
@@ -961,16 +1281,16 @@ function JobView({ job }: { job: RepairJob }) {
             </div>
           </div>
 
-          <div className="mt-2.5">
-            <table className="w-full border-collapse border border-black text-[12px]">
+          <div className="ps-gap-top">
+            <table className="ps-table ps-table-quote">
               <thead>
-                <tr className="bg-gray-100">
-                  <th className="w-12 border border-black py-1.5 text-center">ลำดับ</th>
-                  <th className="border border-black px-2.5 py-1.5 text-left">รายการอะไหล่ / รายละเอียดค่าบริการซ่อม</th>
-                  <th className="w-16 border border-black py-1.5 text-center">จำนวน</th>
-                  <th className="w-16 border border-black py-1.5 text-center">หน่วย</th>
-                  <th className="w-24 border border-black px-2 py-1.5 text-right">ราคา/หน่วย</th>
-                  <th className="w-28 border border-black px-2 py-1.5 text-right">จำนวนเงิน (บาท)</th>
+                <tr>
+                  <th className="text-center" style={{ width: '7%' }}>ลำดับ</th>
+                  <th className="text-left">รายการอะไหล่ / รายละเอียดค่าบริการซ่อม</th>
+                  <th className="text-center" style={{ width: '10%' }}>จำนวน</th>
+                  <th className="text-center" style={{ width: '10%' }}>หน่วย</th>
+                  <th className="text-right" style={{ width: '15%' }}>ราคา/หน่วย</th>
+                  <th className="text-right" style={{ width: '17%' }}>จำนวนเงิน (บาท)</th>
                 </tr>
               </thead>
               <tbody>
@@ -978,60 +1298,60 @@ function JobView({ job }: { job: RepairJob }) {
                   const amount = (Number(line.qty) || 0) * (Number(line.unitPrice) || 0)
                   return (
                     <tr key={line.id}>
-                      <td className="border border-black py-1.5 text-center">{idx + 1}</td>
-                      <td className="border border-black px-2.5 py-1.5">{line.description || '—'}</td>
-                      <td className="border border-black py-1.5 text-center">{line.qty}</td>
-                      <td className="border border-black py-1.5 text-center">{line.unit}</td>
-                      <td className="border border-black px-2 py-1.5 text-right">{fmtMoney(Number(line.unitPrice) || 0)}</td>
-                      <td className="border border-black px-2 py-1.5 text-right font-semibold">{fmtMoney(amount)}</td>
+                      <td className="text-center">{idx + 1}</td>
+                      <td>{line.description || '—'}</td>
+                      <td className="text-center">{line.qty}</td>
+                      <td className="text-center">{line.unit}</td>
+                      <td className="text-right">{fmtMoney(Number(line.unitPrice) || 0)}</td>
+                      <td className="text-right font-semibold">{fmtMoney(amount)}</td>
                     </tr>
                   )
                 })}
                 {quoteVat ? (
                   <>
                     <tr>
-                      <td colSpan={5} className="border border-black px-2.5 py-1 text-right font-semibold">
+                      <td colSpan={5} className="text-right font-semibold">
                         รวมเป็นเงินก่อนภาษีมูลค่าเพิ่ม
                       </td>
-                      <td className="border border-black px-2 py-1 text-right">{fmtMoney(quoteSubtotal)}</td>
+                      <td className="text-right">{fmtMoney(quoteSubtotal)}</td>
                     </tr>
                     <tr>
-                      <td colSpan={5} className="border border-black px-2.5 py-1 text-right font-semibold">
+                      <td colSpan={5} className="text-right font-semibold">
                         ภาษีมูลค่าเพิ่ม (VAT 7%)
                       </td>
-                      <td className="border border-black px-2 py-1 text-right">{fmtMoney(quoteVatAmount)}</td>
+                      <td className="text-right">{fmtMoney(quoteVatAmount)}</td>
                     </tr>
                   </>
                 ) : null}
-                <tr className="bg-gray-100 text-[13px] font-bold">
-                  <td colSpan={5} className="border border-black px-2.5 py-1.5 text-right">
+                <tr className="ps-total-quote">
+                  <td colSpan={5} className="text-right">
                     จำนวนเงินรวมทั้งสิ้น (บาท)
                   </td>
-                  <td className="border border-black px-2 py-1.5 text-right underline">{fmtMoney(quoteGrandTotal)}</td>
+                  <td className="text-right underline">{fmtMoney(quoteGrandTotal)}</td>
                 </tr>
               </tbody>
             </table>
           </div>
 
           {quoteNote.trim() && (
-            <div className="mt-2.5 border border-black bg-gray-50 px-3 py-2 text-[11.5px] whitespace-pre-line">
-              <p className="font-bold mb-0.5">หมายเหตุและเงื่อนไขการเสนอราคา:</p>
+            <div className="ps-terms" style={{ whiteSpace: 'pre-line' }}>
+              <p className="font-bold" style={{ marginBottom: '0.2em' }}>หมายเหตุและเงื่อนไขการเสนอราคา:</p>
               <p>{quoteNote}</p>
             </div>
           )}
 
-          <div className="mt-3 grid grid-cols-2 gap-6 border border-black p-3 text-center text-[12px]">
+          <div className="ps-sig-grid-2">
             <div>
               <p className="font-bold">อนุมัติสั่งซ่อมตามรายการข้างต้น (ลูกค้า / ผู้มีอำนาจลงนาม)</p>
-              <div className="mx-auto mt-10 w-3/4 border-b border-black" />
-              <p className="mt-1">( .................................................................... )</p>
-              <p className="mt-0.5 text-[11px]">วันที่อนุมัติ .......... / .......... / ..............</p>
+              <div className="ps-sig-line-quote" />
+              <p className="ps-sig-name">( .................................................. )</p>
+              <p className="ps-sig-date">วันที่อนุมัติ ........ / ........ / ............</p>
             </div>
             <div>
               <p className="font-bold">ผู้เสนอราคา ({company.nameTh})</p>
-              <div className="mx-auto mt-10 w-3/4 border-b border-black" />
-              <p className="mt-1">( {profileName(currentUser?.id || job.receivedBy)} )</p>
-              <p className="mt-0.5 text-[11px]">
+              <div className="ps-sig-line-quote" />
+              <p className="ps-sig-name">( {profileName(currentUser?.id || job.receivedBy)} )</p>
+              <p className="ps-sig-date">
                 วันที่ {new Date().toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' })}
               </p>
             </div>
