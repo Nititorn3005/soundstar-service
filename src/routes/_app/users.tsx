@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { createFileRoute } from '@tanstack/react-router'
-import { KeyRound, Pencil, Search, ShieldCheck, UserPlus, Users } from 'lucide-react'
+import { KeyRound, Lock, Pencil, Search, ShieldCheck, UserPlus, Users } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { EmptyState, Field, PageHeader, RoleGate } from '@/components/app/shell'
@@ -31,10 +31,20 @@ export const Route = createFileRoute('/_app/users')({
 })
 
 const ROLES: Role[] = ['ADMIN', 'FRONT', 'TECH']
+const OWNER_USERNAME = 'nititorn01'
 
 type ProfileWithApprove = Profile & {
   canApprove?: boolean
   can_approve?: boolean
+  isOwner?: boolean
+  is_owner?: boolean
+}
+
+function isOwnerProfile(p: ProfileWithApprove | null | undefined): boolean {
+  if (!p) return false
+  if (typeof p.isOwner === 'boolean') return p.isOwner
+  if (typeof p.is_owner === 'boolean') return p.is_owner
+  return p.username.trim().toLowerCase() === OWNER_USERNAME
 }
 
 function UsersPage() {
@@ -45,12 +55,18 @@ function UsersPage() {
   >(null)
   const [togglingId, setTogglingId] = React.useState<string | null>(null)
 
+  const canManageApprove = isOwnerProfile(currentUser as ProfileWithApprove | null | undefined)
+
   const needle = q.trim().toLowerCase()
   const rows = profiles.filter(
     (p) => !needle || `${p.fullName} ${p.username}`.toLowerCase().includes(needle),
   )
 
   const handleToggleApprove = async (p: ProfileWithApprove, nextVal: boolean) => {
+    if (!canManageApprove) {
+      toast.error(`เฉพาะเจ้าของระบบ (@${OWNER_USERNAME}) เท่านั้นที่เปลี่ยนสิทธิ์อนุมัติงานได้`)
+      return
+    }
     setTogglingId(p.id)
     try {
       const res = await updateUser(p.id, { canApprove: nextVal } as Partial<Profile>)
@@ -75,7 +91,7 @@ function UsersPage() {
       <PageHeader
         eyebrow="Staff accounts"
         title="จัดการผู้ใช้งาน"
-        description="สร้างบัญชีพนักงาน กำหนดบทบาท สิทธิ์อนุมัติงาน และระงับการใช้งานได้จากหน้านี้ ทุกการเปลี่ยนแปลงถูกบันทึกในประวัติ"
+        description={`สร้างบัญชีพนักงาน กำหนดบทบาท สิทธิ์อนุมัติงาน และระงับการใช้งานได้จากหน้านี้ (เฉพาะเจ้าของระบบ @${OWNER_USERNAME} ที่เปิด-ปิดสิทธิ์อนุมัติงานได้) ทุกการเปลี่ยนแปลงถูกบันทึกในประวัติ`}
         actions={
           <Button size="lg" onClick={() => setDialog({ kind: 'add' })}>
             <UserPlus /> เพิ่มผู้ใช้งาน
@@ -112,6 +128,8 @@ function UsersPage() {
               {rows.map((rawP) => {
                 const p = rawP as ProfileWithApprove
                 const self = p.id === currentUser?.id
+                const rowIsOwner = isOwnerProfile(p)
+                const protectedOwner = rowIsOwner && !canManageApprove
                 const isAdmin = p.role === 'ADMIN'
                 const hasApprove = isAdmin || Boolean(p.canApprove ?? p.can_approve)
 
@@ -121,6 +139,11 @@ function UsersPage() {
                       <p className="font-medium">
                         {p.fullName}
                         {self && <span className="ml-1.5 text-xs text-muted-foreground">(คุณ)</span>}
+                        {rowIsOwner && (
+                          <span className="ml-1.5 inline-flex items-center rounded-md bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                            เจ้าของระบบ
+                          </span>
+                        )}
                       </p>
                       <p className="font-ticket text-xs text-muted-foreground">@{p.username}</p>
                     </TableCell>
@@ -144,17 +167,30 @@ function UsersPage() {
                           <ShieldCheck className="size-3.5" /> อนุมัติได้เสมอ
                         </span>
                       ) : (
-                        <label className="flex items-center gap-2 text-xs">
-                          <Switch
-                            checked={hasApprove}
-                            disabled={togglingId === p.id}
-                            aria-label={`สิทธิ์อนุมัติงานของ ${p.username}`}
-                            onCheckedChange={(v) => handleToggleApprove(p, v)}
-                          />
-                          <span className={cn(hasApprove ? 'font-medium text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground')}>
-                            {hasApprove ? 'อนุมัติได้' : 'ไม่ได้รับสิทธิ์'}
-                          </span>
-                        </label>
+                        <div className="flex flex-col gap-0.5">
+                          <label className="flex items-center gap-2 text-xs">
+                            <Switch
+                              checked={hasApprove}
+                              disabled={!canManageApprove || togglingId === p.id}
+                              aria-label={`สิทธิ์อนุมัติงานของ ${p.username}`}
+                              onCheckedChange={(v) => handleToggleApprove(p, v)}
+                            />
+                            <span
+                              className={cn(
+                                hasApprove
+                                  ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                                  : 'text-muted-foreground',
+                              )}
+                            >
+                              {hasApprove ? 'อนุมัติได้' : 'ไม่ได้รับสิทธิ์'}
+                            </span>
+                          </label>
+                          {!canManageApprove && (
+                            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                              <Lock className="size-3" aria-hidden /> เฉพาะ @{OWNER_USERNAME}
+                            </span>
+                          )}
+                        </div>
                       )}
                     </TableCell>
                     <TableCell className="hidden text-xs sm:table-cell">{fmtDate(p.createdAt)}</TableCell>
@@ -162,9 +198,10 @@ function UsersPage() {
                       <label className="flex items-center gap-2 text-xs">
                         <Switch
                           checked={p.active}
-                          disabled={self}
+                          disabled={self || protectedOwner}
                           aria-label={p.active ? `ระงับบัญชี ${p.username}` : `เปิดใช้งานบัญชี ${p.username}`}
                           onCheckedChange={async (v) => {
+                            if (protectedOwner) return
                             const res = await updateUser(p.id, { active: v })
                             if (!res.ok) return toast.error(res.error)
                             toast.success(
@@ -183,6 +220,7 @@ function UsersPage() {
                           variant="ghost"
                           size="icon"
                           aria-label={`แก้ไข ${p.username}`}
+                          disabled={protectedOwner}
                           onClick={() => setDialog({ kind: 'edit', p })}
                         >
                           <Pencil />
@@ -191,7 +229,7 @@ function UsersPage() {
                           variant="ghost"
                           size="icon"
                           aria-label={`รีเซ็ตรหัสผ่าน ${p.username}`}
-                          disabled={self}
+                          disabled={self || protectedOwner}
                           onClick={() => setDialog({ kind: 'reset', p })}
                         >
                           <KeyRound />
