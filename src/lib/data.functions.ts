@@ -504,8 +504,23 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
         return fail("เปลี่ยนสถานะได้เฉพาะงานที่ได้รับมอบหมาย");
 
       const isNoteOnlyLog = data.to === job.status && Boolean(data.note?.trim());
+      const visitedStatuses = new Set<string>(
+        (Array.isArray(job.history) ? job.history : [])
+          .flatMap((h) => [h.from, h.to])
+          .filter((s): s is string => Boolean(s)),
+      );
+      const isClosedJob = job.status === "COMPLETED" || job.status === "CANCELLED";
+      const isRevertToPrevious =
+        !isClosedJob &&
+        data.to !== job.status &&
+        visitedStatuses.has(data.to) &&
+        (profile.role === "ADMIN" ||
+          profile.role === "FRONT" ||
+          job.technicianId === profile.id);
+
       if (
         !isNoteOnlyLog &&
+        !isRevertToPrevious &&
         !allowedNextStatuses(job.status, profile.role).includes(data.to)
       ) {
         return fail("ไม่สามารถเปลี่ยนเป็นสถานะนี้ได้");
