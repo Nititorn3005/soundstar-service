@@ -44,7 +44,7 @@ function isOwnerProfile(p: ProfileWithApprove | null | undefined): boolean {
   if (!p) return false
   if (typeof p.isOwner === 'boolean') return p.isOwner
   if (typeof p.is_owner === 'boolean') return p.is_owner
-  return p.username.trim().toLowerCase() === OWNER_USERNAME
+  return (p.username ?? '').trim().toLowerCase() === OWNER_USERNAME
 }
 
 function UsersPage() {
@@ -60,7 +60,7 @@ function UsersPage() {
   const [togglingId, setTogglingId] = React.useState<string | null>(null)
   const [togglingStatusId, setTogglingStatusId] = React.useState<string | null>(null)
 
-  const canManageApprove = isOwnerProfile(currentUser as ProfileWithApprove | null | undefined)
+  const isOwner = isOwnerProfile(currentUser as ProfileWithApprove | null | undefined)
 
   const needle = q.trim().toLowerCase()
   const rows = profiles.filter(
@@ -68,7 +68,7 @@ function UsersPage() {
   )
 
   const handleToggleApprove = async (p: ProfileWithApprove, nextVal: boolean) => {
-    if (!canManageApprove) {
+    if (!isOwner) {
       toast.error(`เฉพาะเจ้าของระบบ (@${OWNER_USERNAME}) เท่านั้นที่เปลี่ยนสิทธิ์อนุมัติงานได้`)
       return
     }
@@ -87,7 +87,7 @@ function UsersPage() {
   }
 
   const handleToggleActive = async (p: Profile, nextVal: boolean) => {
-    if (isOwnerProfile(p as ProfileWithApprove) && !canManageApprove) return
+    if (isOwnerProfile(p as ProfileWithApprove) && !isOwner) return
     setTogglingStatusId(p.id)
     try {
       const res = await updateUser(p.id, { active: nextVal })
@@ -105,7 +105,7 @@ function UsersPage() {
       <PageHeader
         eyebrow="Staff accounts"
         title="จัดการผู้ใช้งาน"
-        description={`สร้างบัญชีพนักงาน กำหนดบทบาท สิทธิ์อนุมัติงาน และระงับ/ลบบัญชีได้จากหน้านี้ (เฉพาะเจ้าของระบบ @${OWNER_USERNAME} ที่เปิด-ปิดสิทธิ์อนุมัติงานและลบผู้ใช้ได้)`}
+        description={`สร้างบัญชีพนักงาน กำหนดบทบาท สิทธิ์อนุมัติงาน และระงับ/ลบบัญชีได้จากหน้านี้ (เฉพาะเจ้าของระบบ @${OWNER_USERNAME} ที่เปิด-ปิดสิทธิ์อนุมัติงานและลบบัญชีได้)`}
         actions={
           <Button size="lg" onClick={() => setDialog({ kind: 'add' })}>
             <UserPlus /> เพิ่มผู้ใช้งาน
@@ -143,7 +143,7 @@ function UsersPage() {
                 const p = rawP as ProfileWithApprove
                 const self = p.id === currentUser?.id
                 const rowIsOwner = isOwnerProfile(p)
-                const protectedOwner = rowIsOwner && !canManageApprove
+                const protectedOwner = rowIsOwner && !isOwner
                 const isAdmin = p.role === 'ADMIN'
                 const hasApprove = isAdmin || Boolean(p.canApprove ?? p.can_approve)
 
@@ -185,7 +185,7 @@ function UsersPage() {
                           <label className="flex items-center gap-2 text-xs">
                             <Switch
                               checked={hasApprove}
-                              disabled={!canManageApprove || togglingId === p.id}
+                              disabled={!isOwner || togglingId === p.id}
                               aria-label={`สิทธิ์อนุมัติงานของ ${p.username}`}
                               onCheckedChange={(v) => handleToggleApprove(p, v)}
                             />
@@ -199,7 +199,7 @@ function UsersPage() {
                               {hasApprove ? 'อนุมัติได้' : 'ไม่ได้รับสิทธิ์'}
                             </span>
                           </label>
-                          {!canManageApprove && (
+                          {!isOwner && (
                             <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                               <Lock className="size-3" aria-hidden /> เฉพาะ @{OWNER_USERNAME}
                             </span>
@@ -241,12 +241,12 @@ function UsersPage() {
                         >
                           <KeyRound />
                         </Button>
-                        {canManageApprove && (
+                        {isOwner && (
                           <Button
                             variant="ghost"
                             size="icon"
                             className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                            aria-label={`ลบ ${p.username}`}
+                            aria-label={`ลบบัญชี ${p.username}`}
                             disabled={self || rowIsOwner}
                             onClick={() => setDialog({ kind: 'delete', p })}
                           >
@@ -267,12 +267,14 @@ function UsersPage() {
       {dialog?.kind === 'edit' && (
         <EditUserDialog
           p={dialog.p}
-          canPromoteAdmin={canManageApprove}
+          canPromoteAdmin={isOwner}
           onClose={() => setDialog(null)}
         />
       )}
       {dialog?.kind === 'reset' && <ResetDialog p={dialog.p} onClose={() => setDialog(null)} />}
-      {dialog?.kind === 'delete' && <DeleteUserDialog p={dialog.p} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'delete' && isOwner && (
+        <DeleteUserDialog p={dialog.p} onClose={() => setDialog(null)} />
+      )}
     </>
   )
 }
@@ -329,7 +331,7 @@ function AddUserDialog({ onClose }: { onClose: () => void }) {
             <select id="u-role" name="role" className="native-select" defaultValue="FRONT">
               {ROLES.map((r) => (
                 <option key={r} value={r}>
-                  {ROLE_LABEL[r]}
+                  {ROLE_LABEL[r] || r}
                 </option>
               ))}
             </select>
@@ -396,7 +398,7 @@ function EditUserDialog({
             <select id="e-role" name="role" className="native-select" defaultValue={defaultRole} disabled={self}>
               {ROLES.map((r) => (
                 <option key={r} value={r} disabled={r === 'ADMIN' && p.role !== 'ADMIN' && !canPromoteAdmin}>
-                  {ROLE_LABEL[r]}
+                  {ROLE_LABEL[r] || r}
                 </option>
               ))}
             </select>
@@ -465,7 +467,7 @@ function DeleteUserDialog({ p, onClose }: { p: Profile; onClose: () => void }) {
     <Dialog open onOpenChange={(o) => !o && !deleting && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>ลบผู้ใช้งาน</DialogTitle>
+          <DialogTitle>ลบบัญชีผู้ใช้งาน</DialogTitle>
           <DialogDescription>
             ยืนยันการลบบัญชี <strong>{p.fullName}</strong> (<span className="font-ticket">@{p.username}</span>)?
             บัญชีนี้จะถูกนำออกจากรายชื่อและไม่สามารถเข้าสู่ระบบได้อีก (ประวัติใบงานเก่าที่ผูกกับชื่อนี้จะยังอยู่ครบ)
@@ -491,7 +493,7 @@ function DeleteUserDialog({ p, onClose }: { p: Profile; onClose: () => void }) {
               }
             }}
           >
-            <Trash2 /> {deleting ? 'กำลังลบ...' : 'ยืนยันลบ'}
+            <Trash2 /> {deleting ? 'กำลังลบ...' : 'ยืนยันลบบัญชี'}
           </Button>
         </DialogFooter>
       </DialogContent>
