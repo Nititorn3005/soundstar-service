@@ -21,6 +21,7 @@ import {
   Save,
   ScanBarcode,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Wrench,
   X,
@@ -50,6 +51,7 @@ import {
 } from '@/lib/domain'
 import { useAppStore } from '@/lib/store'
 import { cn } from '@/lib/utils'
+import { analyzeSymptoms } from '@/utils/symptomAnalyzer'
 
 const REPAIR_RESULT_OPTIONS = [
   'ซ่อมสำเร็จ / ใช้งานได้ปกติ',
@@ -393,6 +395,10 @@ function JobView({ job }: { job: RepairJob }) {
   const closed = job.status === 'COMPLETED' || job.status === 'CANCELLED'
   const brandLabel = job.brand?.trim() || 'ผู้ผลิต'
   const jobItems = React.useMemo(() => getJobItems(job), [job])
+  const symptomAnalyses = React.useMemo(
+    () => analyzeSymptoms(jobItems.flatMap((it) => [it.symptom, it.details])),
+    [jobItems],
+  )
   const elapsedInfo = getElapsedRepairInfo(job)
   const warrantyMatches = React.useMemo(() => findWarrantyMatches(job, jobs), [job, jobs])
 
@@ -1342,6 +1348,48 @@ function JobView({ job }: { job: RepairJob }) {
                 ))}
               </div>
             </Panel>
+
+            {symptomAnalyses.length > 0 && (
+              <Panel
+                title="วิเคราะห์อาการเสียเบื้องต้น (อัตโนมัติ)"
+                action={
+                  <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                    <Sparkles className="size-3" /> Rule-Based
+                  </span>
+                }
+              >
+                <div className="grid gap-3">
+                  {symptomAnalyses.map((item, idx) => (
+                    <div key={idx} className="rounded-xl border border-primary/20 bg-primary/5 p-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-bold text-foreground">{item.title}</p>
+                        <span className="rounded border border-border bg-background px-1.5 py-0.5 font-ticket text-[10px] text-muted-foreground">
+                          พบคำ: {item.matchedBy}
+                        </span>
+                      </div>
+                      <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                        <div>
+                          <p className="font-semibold text-muted-foreground">สาเหตุที่เป็นไปได้:</p>
+                          <ul className="mt-1 list-disc space-y-0.5 pl-4 text-foreground/90">
+                            {item.possibleCauses.map((c, i) => (
+                              <li key={i}>{c}</li>
+                            ))}
+                          </ul>
+                        </div>
+                        <div>
+                          <p className="font-semibold text-muted-foreground">คำถามแนะนำสำหรับช่าง/แอดมิน:</p>
+                          <ul className="mt-1 list-disc space-y-0.5 pl-4 text-foreground/90">
+                            {item.recommendedQuestions.map((q, i) => (
+                              <li key={i}>{q}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </Panel>
+            )}
 
             <div ref={repairNotesRef}>
               <RepairNotes job={job} items={jobItems} editable={canWork && !closed} />
