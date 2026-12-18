@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Undo2,
   Wrench,
   X,
 } from 'lucide-react'
@@ -433,12 +434,14 @@ function JobDetail() {
 }
 
 function JobView({ job }: { job: RepairJob }) {
-  const { currentUser, profileName, inventory, company, moveStock, changeStatus, jobs } = useAppStore()
+  const { currentUser, profileName, inventory, company, moveStock, changeStatus, updateJob, jobs } = useAppStore()
   const role = currentUser!.role
   const [cancelDialogOpen, setCancelDialogOpen] = React.useState(false)
   const [completeDialogOpen, setCompleteDialogOpen] = React.useState(false)
   const [isClosing, setIsClosing] = React.useState(false)
   const [changingStatusTo, setChangingStatusTo] = React.useState<JobStatus | null>(null)
+  const [revertingStatus, setRevertingStatus] = React.useState(false)
+  const [changingUrgency, setChangingUrgency] = React.useState(false)
   const [partOpen, setPartOpen] = React.useState(false)
   const [editCustomerOpen, setEditCustomerOpen] = React.useState(false)
   const [callLogOpen, setCallLogOpen] = React.useState(false)
@@ -447,8 +450,8 @@ function JobView({ job }: { job: RepairJob }) {
   const [returningPartIdx, setReturningPartIdx] = React.useState<number | null>(null)
   const [printMode, setPrintMode] = React.useState<'FIELD' | 'QUOTE'>('FIELD')
 
-  // State สำหรับเมนู Dropdown แบบรวม
-  const [openMenu, setOpenMenu] = React.useState<'STATUS' | 'ACTION' | 'PRINT' | null>(null)
+  // State สำหรับเมนู Dropdown แบบรวม (รวมป้ายความเร่งด่วน)
+  const [openMenu, setOpenMenu] = React.useState<'STATUS' | 'ACTION' | 'PRINT' | 'URGENCY' | null>(null)
   const menuContainerRef = React.useRef<HTMLDivElement>(null)
   const repairNotesRef = React.useRef<HTMLDivElement>(null)
   const printSheetRef = React.useRef<HTMLDivElement | null>(null)
@@ -545,6 +548,28 @@ function JobView({ job }: { job: RepairJob }) {
   const elapsedInfo = getElapsedRepairInfo(job)
   const warrantyMatches = React.useMemo(() => findWarrantyMatches(job, jobs), [job, jobs])
 
+  // หาสถานะก่อนหน้าล่าสุดจากประวัติ (ข้ามรายการบันทึกการโทร 📞)
+  const previousStatus = React.useMemo<JobStatus | null>(() => {
+    if (!Array.isArray(job.history) || job.history.length === 0) return null
+    for (let i = job.history.length - 1; i >= 0; i--) {
+      const entry = job.history[i]
+      if (!entry || entry.note?.startsWith('📞')) continue
+      if (entry.from && entry.to === job.status && entry.from !== job.status) {
+        return entry.from as JobStatus
+      }
+    }
+    for (let i = job.history.length - 1; i >= 0; i--) {
+      const entry = job.history[i]
+      if (!entry || entry.note?.startsWith('📞')) continue
+      if (entry.from && entry.from !== job.status) {
+        return entry.from as JobStatus
+      }
+    }
+    return null
+  }, [job.history, job.status])
+
+  const canRevertStatus = Boolean(previousStatus) && (canWork || role === 'FRONT')
+
   // คำนวณสถานะหลักถัดไป (Primary Next Status) และสถานะทางเลือกอื่นๆ
   const primaryNextStatus = React.useMemo<JobStatus | null>(() => {
     if (next.length === 0) return null
@@ -563,10 +588,48 @@ function JobView({ job }: { job: RepairJob }) {
   const missingRepairNotes =
     !job.diagnosis?.trim() && !job.resolution?.trim() && !job.result?.trim() && !hasAnyItemNotes
 
+  // เปลี่ยนความเร่งด่วนทันทีจากป้ายมุมขวาบน
+  const handleQuickUrgencyChange = async (targetUrgency: Urgency) => {
+    setOpenMenu(null)
+    if (targetUrgency === job.urgency || changingUrgency) return
+    setChangingUrgency(true)
+    try {
+      const res = await updateJob(job.id, { urgency: targetUrgency })
+      if (!res.ok) {
+        toast.error(res.error)
+        return
+      }
+      toast.success(`เปลี่ยนความเร่งด่วนเป็น “${URGENCY_LABEL[targetUrgency]}” แล้ว`)
+    } finally {
+      setChangingUrgency(false)
+    }
+  }
+
+  // ย้อนกลับไปสถานะก่อนหน้าในคลิกเดียว
+  const handleRevertStatus = async () => {
+    setOpenMenu(null)
+    if (!previousStatus || changingStatusTo || isClosing || revertingStatus) return
+    setRevertingStatus(true)
+    try {
+      const res = await changeStatus(
+        job.id,
+        previousStatus,
+        `↩️ ย้อนสถานะกลับจาก “${STATUS_LABEL[job.status]}” เป็น “${STATUS_LABEL[previousStatus]}”`,
+      )
+      if (!res.ok) {
+        toast.error(res.error)
+        return
+      }
+      toast.success(`ย้อนสถานะกลับเป็น “${STATUS_LABEL[previousStatus]}” แล้ว`)
+    } finally {
+      setRevertingStatus(false)
+    }
+  }
+
   // เปลี่ยนสถานะทันทีจากปุ่มบนหัวใบงาน (พร้อม Confirm Dialog สำหรับปิดงาน/ยกเลิก)
   const handleQuickStatusChange = async (targetStatus: JobStatus) => {
     setOpenMenu(null)
-    if (changingStatusTo || isClosing) return
+    if (changingStatusTo || isClosing || revertingStatus) return
 
     if (targetStatus === 'CANCELLED') {
       setCancelDialogOpen(true)
@@ -1401,7 +1464,7 @@ function JobView({ job }: { job: RepairJob }) {
           </div>
         )}
 
-        <div className="ticket-edge relative mb-4 overflow-visible rounded-2xl bg-sidebar p-4 text-sidebar-accent-foreground sm:p-5">
+        <div ref={menuContainerRef} className="ticket-edge relative mb-4 overflow-visible rounded-2xl bg-sidebar p-4 text-sidebar-accent-foreground sm:p-5">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <p className="font-ticket text-xl font-bold tracking-wide text-sidebar-primary">{job.jobNo}</p>
@@ -1425,20 +1488,82 @@ function JobView({ job }: { job: RepairJob }) {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <StatusBadge status={job.status} className="px-3 py-1 text-sm" />
-              <span className={cn('rounded-full px-3 py-1 text-sm', job.urgency === 'URGENT' || job.urgency === 'HIGH' ? 'bg-destructive text-white' : 'bg-sidebar-accent')}>
-                {URGENCY_LABEL[job.urgency]}
-              </span>
+
+              {/* ป้ายความเร่งด่วน — คลิกเปลี่ยนค่าได้ทันทีสำหรับ ADMIN / FRONT */}
+              {canEditCustomer && !closed ? (
+                <div className="relative">
+                  <button
+                    type="button"
+                    disabled={changingUrgency}
+                    aria-expanded={openMenu === 'URGENCY'}
+                    aria-haspopup="menu"
+                    onClick={() => setOpenMenu((prev) => (prev === 'URGENCY' ? null : 'URGENCY'))}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-full px-3 py-1 text-sm font-medium transition-opacity hover:opacity-90 disabled:opacity-60',
+                      job.urgency === 'URGENT' || job.urgency === 'HIGH'
+                        ? 'bg-destructive text-white'
+                        : 'bg-sidebar-accent text-sidebar-accent-foreground',
+                    )}
+                    title="คลิกเพื่อเปลี่ยนระดับความเร่งด่วน"
+                  >
+                    <span>{changingUrgency ? 'กำลังบันทึก...' : URGENCY_LABEL[job.urgency]}</span>
+                    <ChevronDown className={cn('size-3.5 transition-transform', openMenu === 'URGENCY' && 'rotate-180')} />
+                  </button>
+
+                  {openMenu === 'URGENCY' && (
+                    <div
+                      role="menu"
+                      className="absolute left-0 top-full z-50 mt-1.5 w-48 origin-top-left rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg sm:left-auto sm:right-0 sm:origin-top-right"
+                    >
+                      <p className="px-2.5 py-1 text-[10px] font-semibold text-muted-foreground">
+                        เปลี่ยนความเร่งด่วน
+                      </p>
+                      {(Object.keys(URGENCY_LABEL) as Urgency[]).map((u) => {
+                        const isActive = u === job.urgency
+                        const isHigh = u === 'URGENT' || u === 'HIGH'
+                        return (
+                          <button
+                            key={u}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => handleQuickUrgencyChange(u)}
+                            className={cn(
+                              'flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors hover:bg-muted',
+                              isActive && 'bg-muted/70 font-semibold',
+                            )}
+                          >
+                            <span className="flex items-center gap-2">
+                              <span
+                                className={cn(
+                                  'size-2 rounded-full',
+                                  isHigh ? 'bg-destructive' : 'bg-slate-400',
+                                )}
+                              />
+                              {URGENCY_LABEL[u]}
+                            </span>
+                            {isActive && <Check className="size-3.5 text-primary" />}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <span className={cn('rounded-full px-3 py-1 text-sm', job.urgency === 'URGENT' || job.urgency === 'HIGH' ? 'bg-destructive text-white' : 'bg-sidebar-accent')}>
+                  {URGENCY_LABEL[job.urgency]}
+                </span>
+              )}
             </div>
           </div>
 
           {/* ==================== แถบปุ่มคำสั่งแบบรวมเมนู ==================== */}
-          <div ref={menuContainerRef} className="no-print mt-4 flex flex-wrap items-center gap-2">
+          <div className="no-print mt-4 flex flex-wrap items-center gap-2">
             {/* ปุ่มเปลี่ยนสถานะหลักทันที (1-Click) + ดรอปดาวน์สถานะทางเลือก */}
             {primaryNextStatus && (canWork || role === 'FRONT') ? (
               <div className="relative inline-flex items-center">
                 <Button
                   type="button"
-                  disabled={Boolean(changingStatusTo) || isClosing}
+                  disabled={Boolean(changingStatusTo) || isClosing || revertingStatus}
                   onClick={() => handleQuickStatusChange(primaryNextStatus)}
                   className={cn(
                     'bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/90',
@@ -1461,7 +1586,7 @@ function JobView({ job }: { job: RepairJob }) {
                       aria-label="เลือกสถานะอื่น"
                       aria-expanded={openMenu === 'STATUS'}
                       aria-haspopup="menu"
-                      disabled={Boolean(changingStatusTo) || isClosing}
+                      disabled={Boolean(changingStatusTo) || isClosing || revertingStatus}
                       onClick={() => setOpenMenu((prev) => (prev === 'STATUS' ? null : 'STATUS'))}
                       className="rounded-l-none bg-sidebar-primary px-2.5 text-sidebar-primary-foreground hover:bg-sidebar-primary/90"
                     >
@@ -1497,7 +1622,7 @@ function JobView({ job }: { job: RepairJob }) {
               </div>
             ) : null}
 
-            {/* เมนู 1: การดำเนินการ (เบิกอะไหล่ / โทรติดตาม / ส่ง LINE) */}
+            {/* เมนู 1: การดำเนินการ (เบิกอะไหล่ / โทรติดตาม / ย้อนสถานะ / ส่ง LINE) */}
             <div className="relative">
               <Button
                 type="button"
@@ -1518,7 +1643,7 @@ function JobView({ job }: { job: RepairJob }) {
               {openMenu === 'ACTION' && (
                 <div
                   role="menu"
-                  className="absolute left-0 z-40 mt-1.5 w-60 origin-top-left rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"
+                  className="absolute left-0 z-40 mt-1.5 w-64 origin-top-left rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"
                 >
                   {canWork && !closed && (
                     <button
@@ -1547,6 +1672,29 @@ function JobView({ job }: { job: RepairJob }) {
                     <PhoneCall className="size-4 text-blue-600" />
                     <span>บันทึกการโทรติดตาม</span>
                   </button>
+
+                  {canRevertStatus && previousStatus && (
+                    <>
+                      <div className="my-1 border-t border-border" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={revertingStatus || Boolean(changingStatusTo) || isClosing}
+                        onClick={handleRevertStatus}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-amber-700 transition-colors hover:bg-amber-50 disabled:opacity-50"
+                      >
+                        <Undo2 className="size-4 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="font-semibold">
+                            {revertingStatus ? 'กำลังย้อนสถานะ...' : 'ย้อนสถานะก่อนหน้า'}
+                          </p>
+                          <p className="truncate text-[10px] text-amber-700/80">
+                            กลับเป็น: {STATUS_LABEL[previousStatus]}
+                          </p>
+                        </div>
+                      </button>
+                    </>
+                  )}
 
                   <div className="my-1 border-t border-border" />
 
@@ -1801,17 +1949,23 @@ function JobView({ job }: { job: RepairJob }) {
               <ol className="relative ml-2 border-l-2 border-border pt-1">
                 {historyList.map((h, i) => {
                   const isCallLog = Boolean(h.note?.startsWith('📞'))
+                  const isRevertLog = Boolean(h.note?.startsWith('↩️'))
                   return (
                     <li key={h.id || i} className="relative pb-4 pl-4 last:pb-1">
                       <span
                         className={cn(
                           'absolute -left-[7px] top-1 size-3 rounded-full ring-4 ring-card',
-                          isCallLog ? 'bg-blue-500' : i === 0 ? 'bg-highlight' : 'bg-border',
+                          isCallLog ? 'bg-blue-500' : isRevertLog ? 'bg-amber-500' : i === 0 ? 'bg-highlight' : 'bg-border',
                         )}
                       />
                       <p className="text-xs font-semibold">
                         {isCallLog ? (
                           <span className="text-blue-700">บันทึกการโทรติดตามลูกค้า</span>
+                        ) : isRevertLog ? (
+                          <span className="text-amber-700">
+                            ย้อนสถานะ: {h.from ? <>{STATUS_LABEL[h.from as JobStatus]} → </> : null}
+                            {STATUS_LABEL[h.to as JobStatus] || h.to}
+                          </span>
                         ) : (
                           <>
                             {h.from ? <>{STATUS_LABEL[h.from as JobStatus]} → </> : null}
@@ -1826,7 +1980,11 @@ function JobView({ job }: { job: RepairJob }) {
                         <p
                           className={cn(
                             'mt-1 rounded-md px-2 py-1 text-[11px]',
-                            isCallLog ? 'border border-blue-200 bg-blue-50 text-blue-950' : 'bg-muted text-foreground/80',
+                            isCallLog
+                              ? 'border border-blue-200 bg-blue-50 text-blue-950'
+                              : isRevertLog
+                                ? 'border border-amber-200 bg-amber-50 text-amber-950'
+                                : 'bg-muted text-foreground/80',
                           )}
                         >
                           {h.note}
