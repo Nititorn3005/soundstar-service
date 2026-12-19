@@ -133,8 +133,7 @@ function splitBrandModel(r: Row) {
   return i < 0 ? { brand: bm, model: '' } : { brand: bm.slice(0, i), model: bm.slice(i + 1) }
 }
 
-export function toJob(r: Row, parts: JobPart[]): RepairJob {
-  // 1. ประวัติจากตาราง repair_job_history
+function mergeJobHistory(r: Row): JobHistory[] {
   const tableHistory: JobHistory[] = ((r.repair_job_history ?? []) as Row[]).map((h) => ({
     id: String(h.id ?? crypto.randomUUID()),
     at: String(h.created_at ?? r.created_at),
@@ -144,7 +143,6 @@ export function toJob(r: Row, parts: JobPart[]): RepairJob {
     note: str(h.note) || undefined,
   }))
 
-  // 2. ประวัติจากคอลัมน์ JSONB history ในตาราง repair_jobs
   const jsonHistory: JobHistory[] = (Array.isArray(r.history) ? (r.history as Row[]) : []).map((h) => ({
     id: String(h.id ?? crypto.randomUUID()),
     at: String(h.at ?? h.created_at ?? r.created_at),
@@ -154,10 +152,8 @@ export function toJob(r: Row, parts: JobPart[]): RepairJob {
     note: str(h.note) || undefined,
   }))
 
-  // รวมประวัติทั้งหมดเข้าด้วยกันและตัดรายการซ้ำ (อิงจาก id หรือเวลา+สถานะ)
-  const merged = [...tableHistory, ...jsonHistory]
   const seen = new Set<string>()
-  const history: JobHistory[] = merged
+  return [...tableHistory, ...jsonHistory]
     .filter((item) => {
       const key = item.id || `${item.at}-${item.to}-${item.note ?? ''}`
       if (seen.has(key)) return false
@@ -165,51 +161,59 @@ export function toJob(r: Row, parts: JobPart[]): RepairJob {
       return true
     })
     .sort((a, b) => a.at.localeCompare(b.at))
+}
 
-  const baseBm = splitBrandModel(r)
-
-  // แปลงรายการเครื่องซ่อมทั้งหมด พร้อมผลการตรวจสอบ/วิธีแก้ไข/ผลการซ่อมของแต่ละเครื่อง
+function mapJobItems(r: Row, baseBm: { brand: string; model: string }) {
   const rawItems = Array.isArray(r.repair_job_items) ? (r.repair_job_items as Row[]) : []
-  const sortedRawItems = [...rawItems].sort((a, b) =>
-    String(a.created_at ?? '').localeCompare(String(b.created_at ?? '')),
-  )
+  if (rawItems.length === 0) {
+    return [
+      {
+        id: `${r.id}-item-1`,
+        isDbItem: false,
+        applianceType: r.appliance_type ?? '',
+        machineType: r.appliance_type ?? '',
+        brand: baseBm.brand,
+        model: baseBm.model,
+        serialNumber: str(r.serial_number),
+        serialNo: str(r.serial_number),
+        purchaseDate: str(r.purchase_date),
+        symptom: r.symptom ?? '',
+        details: str(r.details),
+        diagnosis: str(r.diagnosis),
+        resolution: str(r.resolution),
+        result: str(r.result),
+      },
+    ]
+  }
 
-  const items =
-    sortedRawItems.length > 0
-      ? sortedRawItems.map((item, idx) => ({
-          id: String(item.id ?? crypto.randomUUID()),
-          isDbItem: Boolean(item.id),
-          applianceType: String(item.appliance_type ?? r.appliance_type ?? ''),
-          machineType: String(item.appliance_type ?? r.appliance_type ?? ''),
-          brand: String(item.brand ?? ''),
-          model: String(item.model ?? ''),
-          serialNumber: str(item.serial_number),
-          serialNo: str(item.serial_number),
-          purchaseDate: str(item.purchase_date),
-          symptom: String(item.symptom ?? ''),
-          details: str(item.details),
-          diagnosis: str(item.diagnosis) ?? (idx === 0 ? str(r.diagnosis) : undefined),
-          resolution: str(item.resolution) ?? (idx === 0 ? str(r.resolution) : undefined),
-          result: str(item.result) ?? (idx === 0 ? str(r.result) : undefined),
-        }))
-      : [
-          {
-            id: `${r.id}-item-1`,
-            isDbItem: false,
-            applianceType: r.appliance_type ?? '',
-            machineType: r.appliance_type ?? '',
-            brand: baseBm.brand,
-            model: baseBm.model,
-            serialNumber: str(r.serial_number),
-            serialNo: str(r.serial_number),
-            purchaseDate: str(r.purchase_date),
-            symptom: r.symptom ?? '',
-            details: str(r.details),
-            diagnosis: str(r.diagnosis),
-            resolution: str(r.resolution),
-            result: str(r.result),
-          },
-        ]
+  const sorted = [...rawItems].sort((a, b) => {
+    const byTime = String(a.created_at ?? '').localeCompare(String(b.created_at ?? ''))
+    if (byTime !== 0) return byTime
+    return String(a.id ?? '').localeCompare(String(b.id ?? ''))
+  })
+
+  return sorted.map((item) => ({
+    id: String(item.id ?? crypto.randomUUID()),
+    isDbItem: Boolean(item.id),
+    applianceType: String(item.appliance_type ?? r.appliance_type ?? ''),
+    machineType: String(item.appliance_type ?? r.appliance_type ?? ''),
+    brand: String(item.brand ?? ''),
+    model: String(item.model ?? ''),
+    serialNumber: str(item.serial_number),
+    serialNo: str(item.serial_number),
+    purchaseDate: str(item.purchase_date),
+    symptom: String(item.symptom ?? ''),
+    details: str(item.details),
+    diagnosis: str(item.diagnosis),
+    resolution: str(item.resolution),
+    result: str(item.result),
+  }))
+}
+
+export function toJob(r: Row, parts: JobPart[]): RepairJob {
+  const baseBm = splitBrandModel(r)
+  const history = mergeJobHistory(r)
+  const items = mapJobItems(r, baseBm)
 
   return {
     id: r.id,
