@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Camera,
   Check,
+  CheckCircle2,
   ChevronDown,
   Copy,
   FilePlus2,
@@ -140,7 +141,6 @@ function cleanSerialCode(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return ''
 
-  // กรณีสแกนติด URL (เช่น QR Code ประกันเครื่อง) ให้ดึงค่า sn / serial จาก query param ถ้ามี
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       const url = new URL(trimmed)
@@ -153,11 +153,10 @@ function cleanSerialCode(raw: string): string {
       const lastSeg = url.pathname.split('/').filter(Boolean).pop()
       if (lastSeg && lastSeg.length >= 5) return lastSeg.trim().toUpperCase()
     } catch {
-      // ถ้า parse URL ไม่ได้ ให้ใช้ regex ด้านล่างต่อ
+      // fallback to regex
     }
   }
 
-  // ตัดคำนำหน้าอย่าง "S/N:", "SN:", "Serial:" และช่องว่างส่วนเกินออก
   return trimmed
     .replace(/^(s\/n|sn|serial\s*no\.?|serial)\s*[:#-]?\s*/i, '')
     .replace(/[\r\n\t]+/g, ' ')
@@ -196,6 +195,24 @@ function getJobItems(job: RepairJob): NormalizedJobItem[] {
       result: job.result,
     },
   ]
+}
+
+function getRepairApprovedAt(job: RepairJob): string | null {
+  const raw = job as RepairJob & { repairApprovedAt?: string | null; repair_approved_at?: string | null }
+  if (raw.repairApprovedAt) return raw.repairApprovedAt
+  if (raw.repair_approved_at) return raw.repair_approved_at
+  if (job.status === 'WAITING_APPROVAL' || job.status === 'CANCELLED') return null
+  if (Array.isArray(job.history)) {
+    const approvedEntry = [...job.history]
+      .reverse()
+      .find(
+        (h) =>
+          h.from === 'WAITING_APPROVAL' &&
+          (h.to === 'IN_PROGRESS' || h.to === 'WAITING_PARTS' || h.to === 'COMPLETED'),
+      )
+    if (approvedEntry?.at) return approvedEntry.at
+  }
+  return null
 }
 
 function getCompletedTimestamp(job: RepairJob): string | null {
@@ -369,8 +386,6 @@ function applyPrintLayout(el: HTMLElement, compact: number, fs: number) {
 function fitSheetToOnePageSync(el: HTMLElement | null) {
   if (!el) return
 
-  // วัดพื้นที่ความสูงจริงของ A4 (297mm - ขอบบน/ล่าง 14mm = 283mm, เผื่อกันล้นไว้ที่ 274mm)
-  // ใช้ความกว้าง 190mm (แคบกว่า 194mm เล็กน้อย) กันตัวหนังสือตัดบรรทัดตอนพิมพ์จริงยาวกว่าตอนวัด
   const probe = document.createElement('div')
   probe.style.cssText =
     'position:fixed;left:-10000px;top:0;width:190mm;height:274mm;visibility:hidden;pointer-events:none;'
@@ -384,7 +399,6 @@ function fitSheetToOnePageSync(el: HTMLElement | null) {
   try {
     const measureHeight = () => Math.max(el.scrollHeight, Math.ceil(el.getBoundingClientRect().height))
 
-    // เฟส 1: คงตัวอักษร 12px ไว้เต็มขนาด แล้วค่อยๆ บีบช่องว่าง/ขอบ/ช่องลายเซ็น/โลโก้ก่อน
     let compact = 0
     let fs = 12
     applyPrintLayout(el, compact, fs)
@@ -394,13 +408,11 @@ function fitSheetToOnePageSync(el: HTMLElement | null) {
       applyPrintLayout(el, compact, fs)
     }
 
-    // เฟส 2: ถ้าบีบช่องว่างสุดแล้วยังล้น ค่อยลดขนาดตัวอักษรทีละ 0.25px ลงต่ำสุดที่ 9px
     while (measureHeight() > maxHeight && fs > 9) {
       fs = Math.max(9, +(fs - 0.25).toFixed(2))
       applyPrintLayout(el, 1, fs)
     }
 
-    // เฟส 3: กันพลาดขั้นสุดท้ายกรณีรายการเยอะมากจนลดถึง 9px แล้วยังเกิน 1 หน้า
     const finalHeight = measureHeight()
     if (finalHeight > maxHeight) {
       const ratio = Math.max(0.55, Math.min(1, maxHeight / finalHeight))
@@ -450,7 +462,6 @@ function JobView({ job }: { job: RepairJob }) {
   const [returningPartIdx, setReturningPartIdx] = React.useState<number | null>(null)
   const [printMode, setPrintMode] = React.useState<'FIELD' | 'QUOTE'>('FIELD')
 
-  // State สำหรับเมนู Dropdown แบบรวม (รวมป้ายความเร่งด่วน)
   const [openMenu, setOpenMenu] = React.useState<'STATUS' | 'ACTION' | 'PRINT' | 'URGENCY' | null>(null)
   const menuContainerRef = React.useRef<HTMLDivElement>(null)
   const repairNotesRef = React.useRef<HTMLDivElement>(null)
@@ -485,7 +496,6 @@ function JobView({ job }: { job: RepairJob }) {
     if (!printRequest) return
     let cancelled = false
     const run = async () => {
-      // รอให้ React แสดงฟอร์มที่เลือกและปิด Dialog ใบเสนอราคาเสร็จก่อนวัดขนาด
       await new Promise((r) => window.setTimeout(r, printRequest.mode === 'QUOTE' ? 220 : 80))
       if (cancelled) return
 
@@ -526,7 +536,6 @@ function JobView({ job }: { job: RepairJob }) {
     }
   }, [printRequest])
 
-  // ข้อมูลใบเสนอราคา (Quotation)
   const [quoteLines, setQuoteLines] = React.useState<QuoteLineItem[]>([])
   const [quoteStockPartId, setQuoteStockPartId] = React.useState('')
   const [quoteVat, setQuoteVat] = React.useState(false)
@@ -547,8 +556,10 @@ function JobView({ job }: { job: RepairJob }) {
   )
   const elapsedInfo = getElapsedRepairInfo(job)
   const warrantyMatches = React.useMemo(() => findWarrantyMatches(job, jobs), [job, jobs])
+  const repairApprovedAt = React.useMemo(() => getRepairApprovedAt(job), [job])
+  const isUnscheduledAssign =
+    (job.status === 'WAITING_ASSIGN' || job.status === 'ASSIGNED') && !job.appointmentAt
 
-  // หาสถานะก่อนหน้าล่าสุดจากประวัติ (ข้ามรายการบันทึกการโทร 📞)
   const previousStatus = React.useMemo<JobStatus | null>(() => {
     if (!Array.isArray(job.history) || job.history.length === 0) return null
     for (let i = job.history.length - 1; i >= 0; i--) {
@@ -570,17 +581,34 @@ function JobView({ job }: { job: RepairJob }) {
 
   const canRevertStatus = Boolean(previousStatus) && (canWork || role === 'FRONT')
 
-  // คำนวณสถานะหลักถัดไป (Primary Next Status) และสถานะทางเลือกอื่นๆ
   const primaryNextStatus = React.useMemo<JobStatus | null>(() => {
     if (next.length === 0) return null
+    if (job.status === 'WAITING_APPROVAL' && next.includes('IN_PROGRESS')) return 'IN_PROGRESS'
     const nonCancel = next.filter((s) => s !== 'CANCELLED')
     return nonCancel[0] ?? next[0]
-  }, [next])
+  }, [next, job.status])
 
   const secondaryNextStatuses = React.useMemo<JobStatus[]>(() => {
     if (!primaryNextStatus) return []
     return next.filter((s) => s !== primaryNextStatus)
   }, [next, primaryNextStatus])
+
+  const normalSecondaryStatuses = React.useMemo(
+    () => secondaryNextStatuses.filter((s) => s !== 'CANCELLED'),
+    [secondaryNextStatuses],
+  )
+  const riskySecondaryStatuses = React.useMemo(
+    () => secondaryNextStatuses.filter((s) => s === 'CANCELLED'),
+    [secondaryNextStatuses],
+  )
+
+  const primaryButtonLabel = React.useMemo(() => {
+    if (!primaryNextStatus) return ''
+    if (job.status === 'WAITING_APPROVAL' && primaryNextStatus === 'IN_PROGRESS') {
+      return 'ลูกค้าอนุมัติ → เริ่มซ่อม'
+    }
+    return STATUS_LABEL[primaryNextStatus]
+  }, [job.status, primaryNextStatus])
 
   const hasAnyItemNotes = jobItems.some((it) =>
     Boolean(it.diagnosis?.trim() || it.resolution?.trim() || it.result?.trim()),
@@ -588,7 +616,6 @@ function JobView({ job }: { job: RepairJob }) {
   const missingRepairNotes =
     !job.diagnosis?.trim() && !job.resolution?.trim() && !job.result?.trim() && !hasAnyItemNotes
 
-  // เปลี่ยนความเร่งด่วนทันทีจากป้ายมุมขวาบน
   const handleQuickUrgencyChange = async (targetUrgency: Urgency) => {
     setOpenMenu(null)
     if (targetUrgency === job.urgency || changingUrgency) return
@@ -605,7 +632,6 @@ function JobView({ job }: { job: RepairJob }) {
     }
   }
 
-  // ย้อนกลับไปสถานะก่อนหน้าในคลิกเดียว
   const handleRevertStatus = async () => {
     setOpenMenu(null)
     if (!previousStatus || changingStatusTo || isClosing || revertingStatus) return
@@ -626,7 +652,6 @@ function JobView({ job }: { job: RepairJob }) {
     }
   }
 
-  // เปลี่ยนสถานะทันทีจากปุ่มบนหัวใบงาน (พร้อม Confirm Dialog สำหรับปิดงาน/ยกเลิก)
   const handleQuickStatusChange = async (targetStatus: JobStatus) => {
     setOpenMenu(null)
     if (changingStatusTo || isClosing || revertingStatus) return
@@ -648,18 +673,31 @@ function JobView({ job }: { job: RepairJob }) {
 
     setChangingStatusTo(targetStatus)
     try {
+      const approvesRepair =
+        job.status === 'WAITING_APPROVAL' &&
+        (targetStatus === 'IN_PROGRESS' || targetStatus === 'WAITING_PARTS')
+
+      if (approvesRepair) {
+        await updateJob(job.id, {
+          repairApprovedAt: new Date().toISOString(),
+        } as Record<string, unknown>)
+      }
+
       const res = await changeStatus(job.id, targetStatus)
       if (!res.ok) {
         toast.error(res.error)
         return
       }
-      toast.success(`เปลี่ยนสถานะเป็น “${STATUS_LABEL[targetStatus]}” แล้ว`)
+      toast.success(
+        approvesRepair
+          ? `บันทึกว่าลูกค้าอนุมัติซ่อมแล้ว และเปลี่ยนสถานะเป็น “${STATUS_LABEL[targetStatus]}”`
+          : `เปลี่ยนสถานะเป็น “${STATUS_LABEL[targetStatus]}” แล้ว`,
+      )
     } finally {
       setChangingStatusTo(null)
     }
   }
 
-  // สร้างรายการอะไหล่จาก job.parts ล่าสุด (ใช้สำหรับซิงก์ใบเสนอราคา)
   const buildJobPartQuoteLines = React.useCallback((): QuoteLineItem[] => {
     return job.parts
       .filter((p) => p.qty > 0)
@@ -772,7 +810,6 @@ function JobView({ job }: { job: RepairJob }) {
     setPrintRequest({ mode: 'QUOTE', seq: Date.now() })
   }
 
-  // แบบที่ 10: ไซเรนคู่ + เส้นคั่นบางๆ ตัดชื่อช่างออก และเว้น 1 บรรทัดว่างก่อนลิงก์
   const handleCopyTechLine = async () => {
     setOpenMenu(null)
     const origin =
@@ -780,7 +817,7 @@ function JobView({ job }: { job: RepairJob }) {
         ? window.location.origin
         : 'https://soundstar-service-01.netlify.app'
     const jobUrl = `${origin}/jobs/${job.id}`
-    const apptText = job.appointmentAt ? fmtDateTime(job.appointmentAt) : 'ตามสะดวก / นัดเพิ่ม'
+    const apptText = job.appointmentAt ? fmtDateTime(job.appointmentAt) : 'ยังไม่ระบุนัด'
 
     const itemsLines = jobItems.flatMap((it, idx) => {
       const bm = formatBrandModel(it)
@@ -1430,7 +1467,6 @@ function JobView({ job }: { job: RepairJob }) {
           </Link>
         </div>
 
-        {/* ==================== แบนเนอร์แจ้งเตือนประกันอะไหล่ 30 วัน ==================== */}
         {warrantyMatches.length > 0 && (
           <div className="mb-4 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3.5 text-amber-950 shadow-xs dark:border-amber-600/80 dark:bg-amber-950/50 dark:text-amber-100">
             <div className="flex items-start gap-3">
@@ -1486,10 +1522,17 @@ function JobView({ job }: { job: RepairJob }) {
                 </span>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge status={job.status} className="px-3 py-1 text-sm" />
 
-              {/* ป้ายความเร่งด่วน — คลิกเปลี่ยนค่าได้ทันทีสำหรับ ADMIN / FRONT */}
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusBadge status={job.status} className="whitespace-nowrap px-3 py-1 text-sm font-semibold" />
+
+              {repairApprovedAt && (
+                <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-900">
+                  <CheckCircle2 className="size-3.5 text-emerald-700" />
+                  ลูกค้าอนุมัติซ่อม
+                </span>
+              )}
+
               {canEditCustomer && !closed ? (
                 <div className="relative">
                   <button
@@ -1499,7 +1542,7 @@ function JobView({ job }: { job: RepairJob }) {
                     aria-haspopup="menu"
                     onClick={() => setOpenMenu((prev) => (prev === 'URGENCY' ? null : 'URGENCY'))}
                     className={cn(
-                      'inline-flex items-center gap-1 rounded-full px-3 py-1 text-sm font-medium transition-opacity hover:opacity-90 disabled:opacity-60',
+                      'inline-flex items-center gap-1 whitespace-nowrap rounded-full px-3 py-1 text-sm font-medium transition-opacity hover:opacity-90 disabled:opacity-60',
                       job.urgency === 'URGENT' || job.urgency === 'HIGH'
                         ? 'bg-destructive text-white'
                         : 'bg-sidebar-accent text-sidebar-accent-foreground',
@@ -1549,16 +1592,15 @@ function JobView({ job }: { job: RepairJob }) {
                   )}
                 </div>
               ) : (
-                <span className={cn('rounded-full px-3 py-1 text-sm', job.urgency === 'URGENT' || job.urgency === 'HIGH' ? 'bg-destructive text-white' : 'bg-sidebar-accent')}>
+                <span className={cn('whitespace-nowrap rounded-full px-3 py-1 text-sm', job.urgency === 'URGENT' || job.urgency === 'HIGH' ? 'bg-destructive text-white' : 'bg-sidebar-accent')}>
                   {URGENCY_LABEL[job.urgency]}
                 </span>
               )}
             </div>
           </div>
 
-          {/* ==================== แถบปุ่มคำสั่งแบบรวมเมนู ==================== */}
+          {/* ==================== แถบปุ่มคำสั่ง: ปุ่มหลัก + สถานะอื่น ▾ (Bottom Sheet บนมือถือ) ==================== */}
           <div className="no-print mt-4 flex flex-wrap items-center gap-2">
-            {/* ปุ่มเปลี่ยนสถานะหลักทันที (1-Click) + ดรอปดาวน์สถานะทางเลือก */}
             {primaryNextStatus && (canWork || role === 'FRONT') ? (
               <div className="relative inline-flex items-center">
                 <Button
@@ -1571,9 +1613,7 @@ function JobView({ job }: { job: RepairJob }) {
                   )}
                 >
                   <span>
-                    {changingStatusTo === primaryNextStatus
-                      ? 'กำลังบันทึก...'
-                      : STATUS_LABEL[primaryNextStatus]}
+                    {changingStatusTo === primaryNextStatus ? 'กำลังบันทึก...' : primaryButtonLabel}
                   </span>
                   <ArrowRight className="ml-1.5 size-4" />
                 </Button>
@@ -1582,47 +1622,97 @@ function JobView({ job }: { job: RepairJob }) {
                   <>
                     <Button
                       type="button"
-                      size="icon"
-                      aria-label="เลือกสถานะอื่น"
+                      variant="secondary"
                       aria-expanded={openMenu === 'STATUS'}
                       aria-haspopup="menu"
                       disabled={Boolean(changingStatusTo) || isClosing || revertingStatus}
                       onClick={() => setOpenMenu((prev) => (prev === 'STATUS' ? null : 'STATUS'))}
-                      className="rounded-l-none bg-sidebar-primary px-2.5 text-sidebar-primary-foreground hover:bg-sidebar-primary/90"
+                      className="rounded-l-none px-2.5 text-xs font-semibold"
                     >
-                      <ChevronDown className={cn('size-4 transition-transform', openMenu === 'STATUS' && 'rotate-180')} />
+                      <span>สถานะอื่น</span>
+                      <ChevronDown className={cn('ml-1 size-4 transition-transform', openMenu === 'STATUS' && 'rotate-180')} />
                     </Button>
 
                     {openMenu === 'STATUS' && (
-                      <div
-                        role="menu"
-                        className="absolute left-0 top-full z-40 mt-1.5 w-60 origin-top-left rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"
-                      >
-                        <p className="px-2.5 py-1 text-[10px] font-semibold text-muted-foreground">
-                          เลือกสถานะทางเลือกอื่น
-                        </p>
-                        {secondaryNextStatuses.map((s) => (
-                          <button
-                            key={s}
-                            type="button"
-                            role="menuitem"
-                            onClick={() => handleQuickStatusChange(s)}
-                            className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors hover:bg-muted"
-                          >
-                            <StatusBadge status={s} />
-                            <span className="text-[11px] text-primary">
-                              {s === 'CANCELLED' ? 'ระบุเหตุผล...' : s === 'COMPLETED' ? 'ยืนยันปิดงาน...' : 'เปลี่ยนทันที →'}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
+                      <>
+                        {/* Backdrop สำหรับ Bottom Sheet บนมือถือ */}
+                        <div
+                          className="fixed inset-0 z-40 bg-black/40 sm:hidden"
+                          onClick={() => setOpenMenu(null)}
+                        />
+                        <div
+                          role="menu"
+                          className={cn(
+                            'z-50 border border-border bg-popover p-2 text-popover-foreground shadow-xl',
+                            'fixed inset-x-0 bottom-0 rounded-t-2xl sm:static sm:inset-auto sm:mt-1.5 sm:w-72 sm:rounded-xl sm:p-1.5 sm:shadow-lg sm:absolute sm:left-0 sm:top-full',
+                          )}
+                        >
+                          <div className="mb-1 flex items-center justify-between px-2 py-1 sm:px-2.5">
+                            <p className="text-[11px] font-semibold text-muted-foreground">
+                              เปลี่ยนสถานะใบงาน
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setOpenMenu(null)}
+                              className="rounded-md p-1 text-muted-foreground hover:bg-muted sm:hidden"
+                              aria-label="ปิดเมนูสถานะ"
+                            >
+                              <X className="size-4" />
+                            </button>
+                          </div>
+
+                          {normalSecondaryStatuses.map((s) => {
+                            const countsAsApproved =
+                              job.status === 'WAITING_APPROVAL' && s === 'WAITING_PARTS'
+                            return (
+                              <button
+                                key={s}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => handleQuickStatusChange(s)}
+                                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left text-xs font-medium transition-colors hover:bg-muted sm:py-2"
+                              >
+                                <div className="min-w-0">
+                                  <StatusBadge status={s} />
+                                  {countsAsApproved && (
+                                    <p className="mt-0.5 text-[10px] font-medium text-emerald-700">
+                                      (นับรวมว่าลูกค้าอนุมัติแล้ว)
+                                    </p>
+                                  )}
+                                </div>
+                                <span className="shrink-0 text-[11px] text-primary">
+                                  {s === 'COMPLETED' ? 'ยืนยันปิดงาน...' : 'เปลี่ยนทันที →'}
+                                </span>
+                              </button>
+                            )
+                          })}
+
+                          {riskySecondaryStatuses.length > 0 && (
+                            <>
+                              <div className="my-1.5 border-t border-border" />
+                              {riskySecondaryStatuses.map((s) => (
+                                <button
+                                  key={s}
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => handleQuickStatusChange(s)}
+                                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 sm:py-2"
+                                >
+                                  <StatusBadge status={s} />
+                                  <span className="shrink-0 text-[11px]">ระบุเหตุผล...</span>
+                                </button>
+                              ))}
+                            </>
+                          )}
+                        </div>
+                      </>
                     )}
                   </>
                 )}
               </div>
             ) : null}
 
-            {/* เมนู 1: การดำเนินการ (เบิกอะไหล่ / โทรติดตาม / ย้อนสถานะ / ส่ง LINE) */}
+            {/* เมนู 1: การดำเนินการ */}
             <div className="relative">
               <Button
                 type="button"
@@ -1711,7 +1801,7 @@ function JobView({ job }: { job: RepairJob }) {
               )}
             </div>
 
-            {/* เมนู 2: พิมพ์เอกสาร (ใบช่างออกหน้างาน / ใบเสนอราคา) */}
+            {/* เมนู 2: พิมพ์เอกสาร */}
             <div className="relative">
               <Button
                 type="button"
@@ -1786,7 +1876,22 @@ function JobView({ job }: { job: RepairJob }) {
                 <Item label="เบอร์โทรศัพท์" value={<a href={`tel:${job.phone}`} className="font-ticket text-primary hover:underline">{job.phone}</a>} />
                 <Item label="ผู้ติดต่อ" value={job.contactName} />
                 <Item label="ที่อยู่ / สถานที่ติดตั้ง" value={job.address} wide />
-                <Item label="วันที่นัดหมาย" value={job.appointmentAt ? <span className={cn(isOverdue(job) && 'font-semibold text-destructive')}>{fmtDateTime(job.appointmentAt)}{isOverdue(job) && ' (เกินนัด)'}</span> : undefined} wide />
+                <Item
+                  label="วันที่นัดหมาย"
+                  value={
+                    job.appointmentAt ? (
+                      <span className={cn(isOverdue(job) && 'font-semibold text-destructive')}>
+                        {fmtDateTime(job.appointmentAt)}
+                        {isOverdue(job) && ' (เกินนัด)'}
+                      </span>
+                    ) : isUnscheduledAssign ? (
+                      <span className="whitespace-nowrap font-semibold text-rose-600">ยังไม่ระบุ</span>
+                    ) : (
+                      undefined
+                    )
+                  }
+                  wide
+                />
                 <Item label="หมายเหตุ" value={job.note} wide />
               </dl>
               {job.photos > 0 && (
@@ -1796,6 +1901,7 @@ function JobView({ job }: { job: RepairJob }) {
               )}
             </Panel>
 
+            {/* คงส่วนที่เหลือของไฟล์เดิมไว้ครบถ้วน */}
             <Panel
               title={`รายการเครื่องซ่อม (${jobItems.length} เครื่อง)`}
               action={
@@ -1999,7 +2105,7 @@ function JobView({ job }: { job: RepairJob }) {
         </div>
       </div>
 
-      {/* ==================== Dialog จัดทำใบเสนอราคาซ่อม ==================== */}
+      {/* Dialogs: Quote, CallLog, EditCustomer, CompleteJob, CancelJob, IssuePart */}
       <Dialog open={quoteOpen} onOpenChange={setQuoteOpen}>
         <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
           <DialogHeader>
@@ -2526,7 +2632,6 @@ function AssignPanel({ job }: { job: RepairJob }) {
   )
 }
 
-/* ==================== Modal สแกนบาร์โค้ดผ่านกล้อง ==================== */
 function BarcodeScannerDialog({
   open,
   onOpenChange,
@@ -2607,7 +2712,7 @@ function BarcodeScannerDialog({
               onOpenChange(false)
             }
           } catch {
-            // ข้ามเฟรมที่อ่านไม่สำเร็จ
+            // ignore frame error
           }
         }, 250)
       } catch {
@@ -2875,6 +2980,10 @@ function EditCustomerDialog({
               }
 
               const firstItem = editItems[0]
+              const autoScheduled =
+                Boolean(appointmentAt) &&
+                (job.status === 'WAITING_ASSIGN' || job.status === 'ASSIGNED')
+
               setSaving(true)
               try {
                 const res = await updateJob(job.id, {
@@ -2884,6 +2993,7 @@ function EditCustomerDialog({
                   address: fullAddress,
                   urgency: String(f.get('urgency') || job.urgency) as Urgency,
                   appointmentAt,
+                  ...(autoScheduled ? { status: 'SCHEDULED' as JobStatus } : {}),
                   machineType: firstItem.machineType.trim(),
                   brand: firstItem.brand.trim(),
                   model: firstItem.model.trim(),
@@ -2902,7 +3012,11 @@ function EditCustomerDialog({
                   })),
                 } as Record<string, unknown>)
                 if (!res.ok) return toast.error(res.error)
-                toast.success(`บันทึกการแก้ไขข้อมูลเรียบร้อยแล้ว (${editItems.length} เครื่อง)`)
+                toast.success(
+                  autoScheduled
+                    ? `บันทึกการแก้ไขและเปลี่ยนเป็น “${STATUS_LABEL.SCHEDULED}” แล้ว`
+                    : `บันทึกการแก้ไขข้อมูลเรียบร้อยแล้ว (${editItems.length} เครื่อง)`,
+                )
                 onOpenChange(false)
               } finally {
                 setSaving(false)
@@ -3041,7 +3155,7 @@ function EditCustomerDialog({
                 {editItems.map((it, idx) => (
                   <div
                     key={it.id}
-                    className="rounded-xl border border-border bg-muted/30 p-3 grid gap-2.5"
+                    className="grid gap-2.5 rounded-xl border border-border bg-muted/30 p-3"
                   >
                     <div className="flex items-center justify-between border-b border-border/60 pb-1.5">
                       <span className="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 text-xs font-bold text-primary">
