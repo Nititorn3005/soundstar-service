@@ -7,6 +7,8 @@ export interface Profile {
   fullName: string
   role: Role
   phone?: string
+  canApprove?: boolean
+  can_approve?: boolean
 }
 
 export const ROLE_LABEL: Record<Role | string, string> = {
@@ -20,6 +22,7 @@ export type JobStatus =
   | 'RECEIVED'
   | 'WAITING_ASSIGN'
   | 'ASSIGNED'
+  | 'SCHEDULED'
   | 'IN_PROGRESS'
   | 'WAITING_PARTS'
   | 'WAITING_APPROVAL'
@@ -30,6 +33,7 @@ export const STATUS_ORDER: JobStatus[] = [
   'RECEIVED',
   'WAITING_ASSIGN',
   'ASSIGNED',
+  'SCHEDULED',
   'IN_PROGRESS',
   'WAITING_PARTS',
   'WAITING_APPROVAL',
@@ -41,6 +45,7 @@ export const OPEN_STATUSES: JobStatus[] = [
   'RECEIVED',
   'WAITING_ASSIGN',
   'ASSIGNED',
+  'SCHEDULED',
   'IN_PROGRESS',
   'WAITING_PARTS',
   'WAITING_APPROVAL',
@@ -50,6 +55,7 @@ export const STATUS_LABEL: Record<JobStatus, string> = {
   RECEIVED: 'รับแจ้งงาน',
   WAITING_ASSIGN: 'รอมอบหมายช่าง',
   ASSIGNED: 'มอบหมายช่างแล้ว',
+  SCHEDULED: 'นัดหมายแล้ว',
   IN_PROGRESS: 'กำลังดำเนินการ',
   WAITING_PARTS: 'รออะไหล่',
   WAITING_APPROVAL: 'รออนุมัติ',
@@ -61,6 +67,7 @@ export const STATUS_TONE: Record<JobStatus, 'default' | 'primary' | 'success' | 
   RECEIVED: 'info',
   WAITING_ASSIGN: 'warning',
   ASSIGNED: 'primary',
+  SCHEDULED: 'info',
   IN_PROGRESS: 'primary',
   WAITING_PARTS: 'warning',
   WAITING_APPROVAL: 'warning',
@@ -96,6 +103,11 @@ export const TX_LABEL: Record<TransactionType, string> = {
   ADJUST: 'ปรับปรุงสต๊อก',
 }
 
+export interface JobPartUsage {
+  partId: string
+  qty: number
+}
+
 export interface Job {
   id: string
   jobNo: string
@@ -111,6 +123,17 @@ export interface Job {
   notes?: string
   urgency?: UrgencyLevel
   machineType?: string
+  parts?: JobPartUsage[]
+  diagnosis?: string
+  resolution?: string
+  result?: string
+  repairApprovedAt?: string
+  repair_approved_at?: string
+  repairApprovedBy?: string
+}
+
+export interface RepairJob extends Job {
+  parts: JobPartUsage[]
 }
 
 export interface InventoryItem {
@@ -121,6 +144,9 @@ export interface InventoryItem {
   minQty: number
   unit: string
   price: number
+  onHand?: number
+  sellPrice?: number
+  cost?: number
 }
 
 export interface InventoryTransaction {
@@ -131,6 +157,11 @@ export interface InventoryTransaction {
   balanceAfter: number
   at: string
   by: string
+}
+
+export interface StatusMeta {
+  label: string
+  icon?: LucideIcon
 }
 
 export function fmtBaht(value: number): string {
@@ -166,15 +197,17 @@ export function fmtDateTime(iso: string) {
 export function allowedNextStatuses(currentStatus: JobStatus): JobStatus[] {
   switch (currentStatus) {
     case 'RECEIVED':
-      return ['WAITING_ASSIGN', 'ASSIGNED', 'CANCELLED']
+      return ['WAITING_ASSIGN', 'ASSIGNED', 'SCHEDULED', 'CANCELLED']
     case 'WAITING_ASSIGN':
-      return ['ASSIGNED', 'CANCELLED']
+      return ['ASSIGNED', 'SCHEDULED', 'CANCELLED']
     case 'ASSIGNED':
-      return ['IN_PROGRESS', 'WAITING_PARTS', 'CANCELLED']
+      return ['SCHEDULED', 'IN_PROGRESS', 'WAITING_PARTS', 'CANCELLED']
+    case 'SCHEDULED':
+      return ['IN_PROGRESS', 'WAITING_PARTS', 'WAITING_APPROVAL', 'CANCELLED']
     case 'IN_PROGRESS':
-      return ['WAITING_PARTS', 'WAITING_APPROVAL', 'COMPLETED', 'CANCELLED']
+      return ['SCHEDULED', 'WAITING_PARTS', 'WAITING_APPROVAL', 'COMPLETED', 'CANCELLED']
     case 'WAITING_PARTS':
-      return ['IN_PROGRESS', 'WAITING_APPROVAL', 'CANCELLED']
+      return ['SCHEDULED', 'IN_PROGRESS', 'WAITING_APPROVAL', 'CANCELLED']
     case 'WAITING_APPROVAL':
       return ['IN_PROGRESS', 'COMPLETED', 'CANCELLED']
     case 'COMPLETED':
