@@ -56,7 +56,7 @@ export const STATUS_LABEL: Record<JobStatus, string> = {
   WAITING_ASSIGN: 'รอมอบหมายช่าง',
   ASSIGNED: 'มอบหมายช่างแล้ว',
   SCHEDULED: 'นัดหมายแล้ว',
-  IN_PROGRESS: 'กำลังดำเนินการ',
+  IN_PROGRESS: 'กำลังดำเนินการซ่อม',
   WAITING_PARTS: 'รออะไหล่',
   WAITING_APPROVAL: 'รอลูกค้าอนุมัติซ่อม',
   COMPLETED: 'ซ่อมสำเร็จ',
