@@ -72,6 +72,11 @@ function fmtMoney(n: number): string {
   return n.toLocaleString('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 0 })
 }
 
+function isJobApprovedForRepair(job: RepairJob): boolean {
+  const j = job as RepairJob & { repairApprovedAt?: string; repair_approved_at?: string }
+  return Boolean(j.repairApprovedAt || j.repair_approved_at)
+}
+
 function ApprovalsPage() {
   const { jobs, inventory, changeStatus, profileName, currentUser } = useAppStore()
 
@@ -97,15 +102,15 @@ function ApprovalsPage() {
   const [revisionReason, setRevisionReason] = React.useState('')
   const [revisionSubmitting, setRevisionSubmitting] = React.useState(false)
 
-  // ใบงานสำหรับแท็บ 1: เสนอเปลี่ยนอะไหล่ / รออนุมัติ
+  // ใบงานสำหรับแท็บ 1: เสนอเปลี่ยนอะไหล่ / รออนุมัติ (ไม่ดึง IN_PROGRESS มาปน)
   const quoteJobs = React.useMemo(() => {
     return jobs.filter(
       (j) =>
         j.status === 'WAITING_APPROVAL' ||
         j.status === 'WAITING_PARTS' ||
-        (j.status === 'IN_PROGRESS' && j.parts.length > 0),
+        (quoteTab === 'APPROVED' && isJobApprovedForRepair(j)),
     )
-  }, [jobs])
+  }, [jobs, quoteTab])
 
   // ใบงานสำหรับแท็บ 2: รออนุมัติปิดงาน (ดึงงานที่กำลังดำเนินการมาให้ตรวจรับ)
   const completionJobs = React.useMemo(() => {
@@ -132,7 +137,7 @@ function ApprovalsPage() {
     const waitingApproval = jobs.filter((j) => j.status === 'WAITING_APPROVAL')
     const waitingParts = jobs.filter((j) => j.status === 'WAITING_PARTS')
     const overdue = waitingApproval.filter((j) => getWaitingDays(j.receivedAt) >= 3)
-    const approved = jobs.filter((j) => j.status === 'IN_PROGRESS' && j.parts.length > 0)
+    const approved = jobs.filter((j) => isJobApprovedForRepair(j))
     const totalValue = waitingApproval.reduce((s, j) => s + getEstimatedTotal(j), 0)
 
     return {
@@ -152,7 +157,7 @@ function ApprovalsPage() {
       if (quoteTab === 'WAITING_PARTS' && j.status !== 'WAITING_PARTS') return false
       if (quoteTab === 'OVERDUE' && !(j.status === 'WAITING_APPROVAL' && getWaitingDays(j.receivedAt) >= 3))
         return false
-      if (quoteTab === 'APPROVED' && !(j.status === 'IN_PROGRESS' && j.parts.length > 0)) return false
+      if (quoteTab === 'APPROVED' && !isJobApprovedForRepair(j)) return false
 
       if (!q) return true
       const hay = [j.jobNo, j.customerName, j.phone, j.brand, j.model, j.symptom]
@@ -222,7 +227,7 @@ function ApprovalsPage() {
         'IN_PROGRESS',
         `ลูกค้าอนุมัติซ่อม (บันทึกโดย ${currentUser?.fullName || 'ผู้อนุมัติ'})`,
       )
-      if (!res.ok) return toast.error(res.error)
+      if (!res.ok) return toast.error(res.error || 'ไม่สามารถอัปเดตสถานะได้')
       toast.success(`อัปเดตใบงาน ${job.jobNo} เป็น “${STATUS_LABEL.IN_PROGRESS}” แล้ว`)
     } finally {
       setUpdatingId(null)
@@ -241,7 +246,7 @@ function ApprovalsPage() {
         'COMPLETED',
         `อนุมัติปิดงานโดย ${currentUser?.fullName || 'ผู้อนุมัติ'}`,
       )
-      if (!res.ok) return toast.error(res.error)
+      if (!res.ok) return toast.error(res.error || 'ไม่สามารถอนุมัติปิดงานได้')
       toast.success(`อนุมัติปิดงาน ${job.jobNo} สำเร็จแล้ว`)
     } finally {
       setUpdatingId(null)
@@ -264,7 +269,7 @@ function ApprovalsPage() {
         'CANCELLED',
         `ลูกค้าไม่ซ่อม: ${trimmed} (โดย ${currentUser?.fullName || 'ผู้อนุมัติ'})`,
       )
-      if (!res.ok) return toast.error(res.error)
+      if (!res.ok) return toast.error(res.error || 'ไม่สามารถยกเลิกใบงานได้')
       toast.success(`ยกเลิกใบงาน ${rejectTarget.jobNo} พร้อมบันทึกเหตุผลแล้ว`)
       setRejectTarget(null)
       setRejectReason('')
@@ -289,7 +294,7 @@ function ApprovalsPage() {
         'IN_PROGRESS',
         `⚠️ ส่งกลับแก้ไข: ${trimmed} (โดย ${currentUser?.fullName || 'ผู้อนุมัติ'})`,
       )
-      if (!res.ok) return toast.error(res.error)
+      if (!res.ok) return toast.error(res.error || 'ไม่สามารถส่งกลับแก้ไขได้')
       toast.success(`บันทึกหมายเหตุส่งกลับแก้ไขให้ช่างในใบงาน ${revisionTarget.jobNo} แล้ว`)
       setRevisionTarget(null)
       setRevisionReason('')
