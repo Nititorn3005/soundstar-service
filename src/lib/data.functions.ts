@@ -32,11 +32,19 @@ type Row = Record<string, unknown>;
 const fail = (error: string): Result<never> => ({ ok: false, error });
 const dbError = "บันทึกข้อมูลไม่สำเร็จ กรุณาลองใหม่";
 const OWNER_USERNAME = "nititorn01";
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isOwnerRow(row: Row | null | undefined): boolean {
   if (!row) return false;
   if (typeof row.is_owner === "boolean") return row.is_owner;
   return String(row.username ?? "").trim().toLowerCase() === OWNER_USERNAME;
+}
+
+function hasCanApproveClose(row: Row | null | undefined, role?: Role): boolean {
+  if (role === "ADMIN") return true;
+  if (!row) return false;
+  return Boolean(row.can_approve_close ?? row.can_approve);
 }
 
 async function viewerWithRole(roles?: Role[]) {
@@ -49,7 +57,9 @@ async function viewerWithRole(roles?: Role[]) {
 async function loadJob(id: string): Promise<RepairJob | null> {
   const { data, error } = await supabaseAdmin()
     .from("repair_jobs")
-    .select("*, repair_job_history(*), repair_job_photos(id), repair_job_items(*)")
+    .select(
+      "*, repair_job_history(*), repair_job_photos(id), repair_job_items(*)",
+    )
     .eq("id", id)
     .is("deleted_at", null)
     .maybeSingle();
@@ -87,7 +97,9 @@ export const getAppData = createServerFn({ method: "GET" }).handler(
           .order("full_name"),
         admin
           .from("repair_jobs")
-          .select("*, repair_job_history(*), repair_job_photos(id), repair_job_items(*)")
+          .select(
+            "*, repair_job_history(*), repair_job_photos(id), repair_job_items(*)",
+          )
           .is("deleted_at", null)
           .order("created_at", { ascending: false }),
         admin
@@ -192,16 +204,21 @@ export const createRepairJob = createServerFn({ method: "POST" })
 
       const admin = supabaseAdmin();
       const firstItem = data.items?.[0];
-      const applianceType = firstItem?.applianceType || data.machineType || "อื่นๆ";
+      const applianceType =
+        firstItem?.applianceType || data.machineType || "อื่นๆ";
       const brand = firstItem?.brand || data.brand || "-";
       const model = (firstItem?.model || data.model || "").trim() || "-";
-      const serialNumber = (firstItem?.serialNumber || data.serialNo || "").trim() || null;
+      const serialNumber =
+        (firstItem?.serialNumber || data.serialNo || "").trim() || null;
       const purchaseDate = (firstItem?.purchaseDate || "").trim() || null;
       const symptom = firstItem?.symptom || data.symptom || "-";
       const details = (firstItem?.details || data.details || "").trim() || null;
 
       const combinedNote =
-        [data.note?.trim(), details ? `รายละเอียดเพิ่มเติม: ${details}` : null]
+        [
+          data.note?.trim(),
+          details ? `รายละเอียดเพิ่มเติม: ${details}` : null,
+        ]
           .filter(Boolean)
           .join("\n") || null;
 
@@ -330,42 +347,34 @@ export const updateRepairJob = createServerFn({ method: "POST" })
 
       const admin = supabaseAdmin();
       const dbPatch: Row = {};
-      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-      if (data.patch.customerName !== undefined && data.patch.customerName !== null)
+      if (data.patch.customerName != null)
         dbPatch.customer_name = data.patch.customerName;
-      if (data.patch.phone !== undefined && data.patch.phone !== null)
-        dbPatch.customer_phone = data.patch.phone;
+      if (data.patch.phone != null) dbPatch.customer_phone = data.patch.phone;
       if (data.patch.contactName !== undefined)
         dbPatch.contact_name = data.patch.contactName || null;
-      if (data.patch.address !== undefined && data.patch.address !== null)
+      if (data.patch.address != null)
         dbPatch.customer_address = data.patch.address;
-      if (data.patch.urgency !== undefined && data.patch.urgency !== null)
-        dbPatch.urgency = data.patch.urgency;
-      if (data.patch.machineType !== undefined && data.patch.machineType !== null)
+      if (data.patch.urgency != null) dbPatch.urgency = data.patch.urgency;
+      if (data.patch.machineType != null)
         dbPatch.appliance_type = data.patch.machineType;
-      if (data.patch.brand !== undefined && data.patch.brand !== null)
-        dbPatch.brand = data.patch.brand;
+      if (data.patch.brand != null) dbPatch.brand = data.patch.brand;
       if (data.patch.model !== undefined)
         dbPatch.model = data.patch.model || "-";
       if (data.patch.serialNo !== undefined)
         dbPatch.serial_number = data.patch.serialNo || null;
-      if (data.patch.symptom !== undefined && data.patch.symptom !== null)
-        dbPatch.symptom = data.patch.symptom;
+      if (data.patch.symptom != null) dbPatch.symptom = data.patch.symptom;
       if (data.patch.details !== undefined)
         dbPatch.details = data.patch.details || null;
       if (data.patch.diagnosis !== undefined)
         dbPatch.diagnosis = data.patch.diagnosis;
       if (data.patch.resolution !== undefined)
         dbPatch.resolution = data.patch.resolution;
-      if (data.patch.result !== undefined)
-        dbPatch.result = data.patch.result;
-      if (data.patch.note !== undefined)
-        dbPatch.note = data.patch.note;
+      if (data.patch.result !== undefined) dbPatch.result = data.patch.result;
+      if (data.patch.note !== undefined) dbPatch.note = data.patch.note;
       if (data.patch.appointmentAt !== undefined)
         dbPatch.appointment_at = data.patch.appointmentAt;
 
-      // อัปเดต / เพิ่ม / ลบ รายการเครื่องซ่อมใน repair_job_items
       if (Array.isArray(data.patch.items) && data.patch.items.length > 0) {
         const first = data.patch.items[0];
         const firstModel = (first.model || "").trim() || "-";
@@ -382,11 +391,16 @@ export const updateRepairJob = createServerFn({ method: "POST" })
           .select("id")
           .eq("job_id", data.id);
 
-        const existingIds = new Set((existingRows ?? []).map((r) => String(r.id)));
+        const existingIds = new Set(
+          (existingRows ?? []).map((r) => String(r.id)),
+        );
         const keepIds = new Set(
           data.patch.items
             .map((it) => it.id)
-            .filter((id): id is string => Boolean(id && uuidRegex.test(id) && existingIds.has(id))),
+            .filter(
+              (id): id is string =>
+                Boolean(id && UUID_REGEX.test(id) && existingIds.has(id)),
+            ),
         );
 
         for (const oldId of existingIds) {
@@ -411,7 +425,7 @@ export const updateRepairJob = createServerFn({ method: "POST" })
             details: (item.details || "").trim() || null,
           };
 
-          if (item.id && uuidRegex.test(item.id) && existingIds.has(item.id)) {
+          if (item.id && UUID_REGEX.test(item.id) && existingIds.has(item.id)) {
             const { error: updErr } = await admin
               .from("repair_job_items")
               .update(itemFields)
@@ -441,10 +455,12 @@ export const updateRepairJob = createServerFn({ method: "POST" })
         }
       }
 
-      // บันทึกผลการตรวจสอบ / วิธีแก้ไข / ผลการซ่อม แยกตามแต่ละเครื่องใน repair_job_items
-      if (Array.isArray(data.patch.itemResults) && data.patch.itemResults.length > 0) {
+      if (
+        Array.isArray(data.patch.itemResults) &&
+        data.patch.itemResults.length > 0
+      ) {
         for (const itemRes of data.patch.itemResults) {
-          if (uuidRegex.test(itemRes.id)) {
+          if (UUID_REGEX.test(itemRes.id)) {
             const { error: itemErr } = await admin
               .from("repair_job_items")
               .update({
@@ -485,6 +501,7 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
         "RECEIVED",
         "WAITING_ASSIGN",
         "ASSIGNED",
+        "SCHEDULED",
         "IN_PROGRESS",
         "WAITING_PARTS",
         "WAITING_APPROVAL",
@@ -503,13 +520,34 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
       if (profile.role === "TECH" && job.technicianId !== profile.id)
         return fail("เปลี่ยนสถานะได้เฉพาะงานที่ได้รับมอบหมาย");
 
+      const admin = supabaseAdmin();
+      const [{ data: currentJob }, { data: actorRow }] = await Promise.all([
+        admin.from("repair_jobs").select("*").eq("id", data.id).single(),
+        admin
+          .from("profiles")
+          .select("*")
+          .eq("id", profile.id)
+          .is("deleted_at", null)
+          .maybeSingle(),
+      ]);
+
+      if (
+        data.to === "COMPLETED" &&
+        !hasCanApproveClose(actorRow as Row | null, profile.role)
+      ) {
+        return fail(
+          "เฉพาะผู้ดูแลระบบหรือผู้ที่ได้รับอนุญาตเท่านั้นที่อนุมัติปิดงานได้",
+        );
+      }
+
       const isNoteOnlyLog = data.to === job.status && Boolean(data.note?.trim());
       const visitedStatuses = new Set<string>(
         (Array.isArray(job.history) ? job.history : [])
           .flatMap((h) => [h.from, h.to])
           .filter((s): s is string => Boolean(s)),
       );
-      const isClosedJob = job.status === "COMPLETED" || job.status === "CANCELLED";
+      const isClosedJob =
+        job.status === "COMPLETED" || job.status === "CANCELLED";
       const isRevertToPrevious =
         !isClosedJob &&
         data.to !== job.status &&
@@ -518,20 +556,20 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
           profile.role === "FRONT" ||
           job.technicianId === profile.id);
 
+      const nextAllowed = (
+        allowedNextStatuses as unknown as (
+          s: string,
+          role?: Role,
+        ) => string[]
+      )(job.status, profile.role);
+
       if (
         !isNoteOnlyLog &&
         !isRevertToPrevious &&
-        !allowedNextStatuses(job.status, profile.role).includes(data.to)
+        !nextAllowed.includes(data.to)
       ) {
         return fail("ไม่สามารถเปลี่ยนเป็นสถานะนี้ได้");
       }
-
-      const admin = supabaseAdmin();
-      const { data: currentJob } = await admin
-        .from("repair_jobs")
-        .select("history")
-        .eq("id", data.id)
-        .single();
 
       const currentHistory = Array.isArray(currentJob?.history)
         ? currentJob.history
@@ -548,13 +586,24 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
         note: trimmedNote,
       };
 
+      const jobRow = (currentJob ?? {}) as Row;
+      const updatePayload: Row = {
+        status: data.to,
+        history: [...currentHistory, newHistoryItem],
+        updated_at: now,
+      };
+
+      if ("repair_approved_at" in jobRow) {
+        if (data.to === "COMPLETED") {
+          updatePayload.repair_approved_at = now;
+        } else if (job.status === "COMPLETED") {
+          updatePayload.repair_approved_at = null;
+        }
+      }
+
       const { error } = await admin
         .from("repair_jobs")
-        .update({
-          status: data.to,
-          history: [...currentHistory, newHistoryItem],
-          updated_at: now,
-        })
+        .update(updatePayload)
         .eq("id", data.id);
 
       if (error) {
@@ -627,7 +676,6 @@ export const moveInventoryStock = createServerFn({ method: "POST" })
         return fail("ช่างเบิกอะไหล่ได้เท่านั้นและต้องระบุใบงาน");
 
       const admin = supabaseAdmin();
-
       const { data: item } = await admin
         .from("inventory_items")
         .select("*")
@@ -923,7 +971,6 @@ export const updateStaffUser = createServerFn({ method: "POST" })
         return fail(error.message || dbError);
       }
 
-      // บล็อกหรือปลดบล็อกการเข้าสู่ระบบใน Supabase Auth ให้ตรงกับสถานะบัญชี
       if (data.patch.active !== undefined) {
         const banRes = await admin.auth.admin
           .updateUserById(data.id, {
@@ -1014,7 +1061,6 @@ export const deleteStaffUser = createServerFn({ method: "POST" })
         return fail(error.message || dbError);
       }
 
-      // ระงับการเข้าสู่ระบบใน Auth โดยยังคงเก็บประวัติใบงานเก่าไว้
       const banRes = await admin.auth.admin
         .updateUserById(data.id, { ban_duration: "876000h" })
         .catch(() => null);
