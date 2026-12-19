@@ -58,12 +58,15 @@ export const STATUS_LABEL: Record<JobStatus, string> = {
   SCHEDULED: 'นัดหมายแล้ว',
   IN_PROGRESS: 'กำลังดำเนินการ',
   WAITING_PARTS: 'รออะไหล่',
-  WAITING_APPROVAL: 'รออนุมัติ',
+  WAITING_APPROVAL: 'รอลูกค้าอนุมัติซ่อม',
   COMPLETED: 'ซ่อมสำเร็จ',
   CANCELLED: 'ยกเลิกงาน',
 }
 
-export const STATUS_TONE: Record<JobStatus, 'default' | 'primary' | 'success' | 'warning' | 'danger' | 'info'> = {
+export const STATUS_TONE: Record<
+  JobStatus,
+  'default' | 'primary' | 'success' | 'warning' | 'danger' | 'info'
+> = {
   RECEIVED: 'info',
   WAITING_ASSIGN: 'warning',
   ASSIGNED: 'primary',
@@ -205,7 +208,13 @@ export function allowedNextStatuses(currentStatus: JobStatus): JobStatus[] {
     case 'SCHEDULED':
       return ['IN_PROGRESS', 'WAITING_PARTS', 'WAITING_APPROVAL', 'CANCELLED']
     case 'IN_PROGRESS':
-      return ['SCHEDULED', 'WAITING_PARTS', 'WAITING_APPROVAL', 'COMPLETED', 'CANCELLED']
+      return [
+        'SCHEDULED',
+        'WAITING_PARTS',
+        'WAITING_APPROVAL',
+        'COMPLETED',
+        'CANCELLED',
+      ]
     case 'WAITING_PARTS':
       return ['SCHEDULED', 'IN_PROGRESS', 'WAITING_APPROVAL', 'CANCELLED']
     case 'WAITING_APPROVAL':
@@ -237,7 +246,9 @@ export function generateJobNo(existingJobs: Job[]): string {
   const mm = String(now.getMonth() + 1).padStart(2, '0')
 
   const prefix = `SS-${yy}${mm}`
-  const countInMonth = existingJobs.filter((j) => j.jobNo && j.jobNo.startsWith(prefix)).length
+  const countInMonth = existingJobs.filter(
+    (j) => j.jobNo && j.jobNo.startsWith(prefix),
+  ).length
   const nextSeq = String(countInMonth + 1).padStart(3, '0')
 
   return `${prefix}-${nextSeq}`
