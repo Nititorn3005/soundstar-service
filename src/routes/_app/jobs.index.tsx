@@ -48,6 +48,23 @@ export const Route = createFileRoute('/_app/jobs/')({
   component: JobsList,
 })
 
+interface SymptomTag {
+  label: string
+  tone: 'warn' | 'info' | 'muted'
+}
+
+interface SymptomDisplay {
+  mainSymptom: string
+  tags: SymptomTag[]
+  fullText: string
+}
+
+const TAG_TONE_CLASS: Record<SymptomTag['tone'], string> = {
+  warn: 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/60 dark:text-amber-200',
+  info: 'border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-700/70 dark:bg-sky-950/60 dark:text-sky-200',
+  muted: 'border-border bg-muted/70 text-muted-foreground',
+}
+
 function getStaleDays(job: RepairJob): number {
   if (job.status === 'COMPLETED' || job.status === 'CANCELLED') return 0
   const received = new Date(job.receivedAt).getTime()
@@ -106,6 +123,49 @@ function formatMachineTitle(job: RepairJob): string {
   return main || type || '—'
 }
 
+function formatSymptomDisplay(job: RepairJob, serials: string[]): SymptomDisplay {
+  const raw = (job.symptom || '').trim()
+  const note = (job.note || '').trim()
+  const tags: SymptomTag[] = []
+
+  if (/น้ำท่วม/i.test(raw) || /น้ำท่วม/i.test(note)) {
+    tags.push({ label: 'น้ำท่วม', tone: 'warn' })
+  }
+  if (/เคยซ่อม/i.test(raw) || /เคยซ่อม/i.test(note)) {
+    tags.push({ label: 'เคยซ่อมแล้ว', tone: 'info' })
+  }
+  if (/อยู่ในประกัน|มีประกัน/i.test(raw)) {
+    tags.push({ label: 'อยู่ในประกัน', tone: 'info' })
+  }
+  if (/เกินประกัน/i.test(raw)) {
+    tags.push({ label: 'เกินประกัน', tone: 'muted' })
+  }
+  if (/กล่องหยอดเหรียญ|หยอดเหรียญ/i.test(raw)) {
+    tags.push({ label: 'กล่องหยอดเหรียญ', tone: 'muted' })
+  }
+
+  const mainSymptom =
+    raw
+      .replace(/^อาการ\s*/i, '')
+      .replace(
+        /(เป็นเครื่องน้ำท่วม|เครื่องน้ำท่วม|เคยซ่อมแล้วค่ะ|เคยซ่อมแล้ว|สินค้าอยู่ในประกัน|มีประกัน|เกินประกัน)/gi,
+        '',
+      )
+      .replace(/\s{2,}/g, ' ')
+      .trim() || raw || '—'
+
+  const fullText = [
+    formatMachineTitle(job),
+    serials.length > 0 ? `S/N: ${serials.join(', ')}` : '',
+    raw,
+    note ? `หมายเหตุ: ${note}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+  return { mainSymptom, tags, fullText }
+}
+
 function getAllSerials(job: RepairJob): string[] {
   const serials = new Set<string>()
   if (job.serialNo && job.serialNo.trim() && job.serialNo.trim() !== '-') {
@@ -132,6 +192,7 @@ function getSearchableText(job: RepairJob): string {
     job.model,
     job.serialNo || '',
     job.symptom,
+    job.note || '',
   ]
   const rawItems = (job as RepairJob & { items?: Array<Record<string, unknown>> }).items
   if (Array.isArray(rawItems)) {
@@ -321,7 +382,6 @@ function JobsList() {
 
   const needle = q.trim().toLowerCase()
   const rows = jobs.filter((j) => {
-    // ซ่อนใบงานที่อนุมัติปิด/ยกเลิกไปแล้ว เป็นค่าเริ่มต้น (ยกเว้นเลือกกรองสถานะนั้นๆ หรือพิมพ์ค้นหา)
     const hideClosed = !status && !needle
     if (hideClosed && (j.status === 'COMPLETED' || j.status === 'CANCELLED')) {
       return false
@@ -344,7 +404,6 @@ function JobsList() {
       setOnlyAttention(false)
       setQ(code)
 
-      // ตรวจสอบใบงานที่ตรงกับ Serial No. หรือเลขที่ใบงานแบบเป๊ะๆ
       const exactMatches = jobs.filter((j) => {
         if (j.jobNo.trim().toLowerCase() === lower) return true
         const serials = getAllSerials(j)
@@ -485,11 +544,13 @@ function JobsList() {
               const overdue = isOverdue(j)
               const elapsed = getElapsedBadge(j)
               const serials = getAllSerials(j)
+              const symptomDisp = formatSymptomDisplay(j, serials)
               return (
                 <li key={j.id}>
                   <Link
                     to="/jobs/$jobId"
                     params={{ jobId: j.id }}
+                    title={symptomDisp.fullText}
                     className={cn(
                       'block rounded-2xl border bg-card p-4 active:scale-[0.99] transition-transform',
                       overdue ? 'border-destructive/60 bg-destructive/[0.03]' : 'border-border',
@@ -518,7 +579,24 @@ function JobsList() {
                       <StatusBadge status={j.status} />
                     </div>
                     <p className="mt-2 font-medium">{j.customerName}</p>
-                    <p className="text-sm text-muted-foreground">{formatMachineTitle(j)} · {j.symptom}</p>
+                    <p className="text-sm text-muted-foreground">
+                      {formatMachineTitle(j)} · {symptomDisp.mainSymptom}
+                    </p>
+                    {symptomDisp.tags.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {symptomDisp.tags.slice(0, 3).map((tag) => (
+                          <span
+                            key={tag.label}
+                            className={cn(
+                              'inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none',
+                              TAG_TONE_CLASS[tag.tone],
+                            )}
+                          >
+                            {tag.label}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {serials.length > 0 && (
                       <p className="mt-1 font-ticket text-[11px] text-primary">
                         S/N: {serials.join(', ')}
@@ -555,6 +633,7 @@ function JobsList() {
                   const overdue = isOverdue(j)
                   const elapsed = getElapsedBadge(j)
                   const serials = getAllSerials(j)
+                  const symptomDisp = formatSymptomDisplay(j, serials)
                   return (
                     <TableRow
                       key={j.id}
@@ -588,11 +667,26 @@ function JobsList() {
                         <p className="font-medium">{j.customerName}</p>
                         <p className="font-ticket text-xs text-muted-foreground">{j.phone}</p>
                       </TableCell>
-                      <TableCell className="max-w-64">
+                      <TableCell className="max-w-72" title={symptomDisp.fullText}>
                         <p className="font-medium">{formatMachineTitle(j)}</p>
-                        <p className="truncate text-xs text-muted-foreground">{j.symptom}</p>
+                        <p className="truncate text-xs text-muted-foreground">{symptomDisp.mainSymptom}</p>
+                        {symptomDisp.tags.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {symptomDisp.tags.slice(0, 3).map((tag) => (
+                              <span
+                                key={tag.label}
+                                className={cn(
+                                  'inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none',
+                                  TAG_TONE_CLASS[tag.tone],
+                                )}
+                              >
+                                {tag.label}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                         {serials.length > 0 && (
-                          <p className="truncate font-ticket text-[11px] text-primary">
+                          <p className="mt-1 truncate font-ticket text-[11px] text-primary">
                             S/N: {serials.join(', ')}
                           </p>
                         )}
