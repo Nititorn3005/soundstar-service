@@ -126,10 +126,64 @@ export function Brand({ className }: { className?: string }) {
   )
 }
 
+type NotificationReadState = {
+  lastSeenAt: number
+  readIds: string[]
+}
+
+const NOTIF_STORAGE_PREFIX = 'soundstar-notif-read:'
+
+function getJobAlertKey(job: {
+  id: string
+  status: string
+  updatedAt?: string
+  history?: Array<{ to?: string; at?: string }>
+}): string {
+  const lastHistoryAt =
+    Array.isArray(job.history) && job.history.length > 0
+      ? job.history[job.history.length - 1]?.at
+      : undefined
+  const stamp = job.updatedAt ?? lastHistoryAt ?? job.status
+  return `${job.id}:${job.status}:${stamp}`
+}
+
+function readNotificationState(userId: string): NotificationReadState {
+  try {
+    const raw = localStorage.getItem(`${NOTIF_STORAGE_PREFIX}${userId}`)
+    if (!raw) return { lastSeenAt: 0, readIds: [] }
+    const parsed = JSON.parse(raw) as Partial<NotificationReadState>
+    return {
+      lastSeenAt: typeof parsed.lastSeenAt === 'number' ? parsed.lastSeenAt : 0,
+      readIds: Array.isArray(parsed.readIds)
+        ? parsed.readIds.filter((x): x is string => typeof x === 'string')
+        : [],
+    }
+  } catch {
+    return { lastSeenAt: 0, readIds: [] }
+  }
+}
+
+function writeNotificationState(userId: string, state: NotificationReadState) {
+  try {
+    localStorage.setItem(`${NOTIF_STORAGE_PREFIX}${userId}`, JSON.stringify(state))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function NotificationBell({ className }: { className?: string }) {
   const { jobs, currentUser } = useAppStore()
   const [open, setOpen] = React.useState(false)
+  const [readState, setReadState] = React.useState<NotificationReadState>({
+    lastSeenAt: 0,
+    readIds: [],
+  })
   const ref = React.useRef<HTMLDivElement>(null)
+
+  React.useEffect(() => {
+    if (!currentUser?.id) return
+    setReadState(readNotificationState(currentUser.id))
+  }, [currentUser?.id])
 
   React.useEffect(() => {
     const onClickOutside = (e: MouseEvent) => {
@@ -167,7 +221,42 @@ export function NotificationBell({ className }: { className?: string }) {
     })
   }, [jobs, currentUser])
 
-  const count = alerts.length
+  const readIdSet = React.useMemo(() => new Set(readState.readIds), [readState.readIds])
+
+  const unreadAlerts = React.useMemo(
+    () => alerts.filter((j) => !readIdSet.has(getJobAlertKey(j))),
+    [alerts, readIdSet],
+  )
+
+  const unreadCount = unreadAlerts.length
+
+  const markAlertAsRead = React.useCallback(
+    (alertKey: string) => {
+      if (!currentUser?.id) return
+      setReadState((prev) => {
+        if (prev.readIds.includes(alertKey)) return prev
+        const next: NotificationReadState = {
+          lastSeenAt: Date.now(),
+          readIds: [...prev.readIds.slice(-200), alertKey],
+        }
+        writeNotificationState(currentUser.id, next)
+        return next
+      })
+    },
+    [currentUser?.id],
+  )
+
+  const markAllAsRead = React.useCallback(() => {
+    if (!currentUser?.id) return
+    const keys = alerts.map(getJobAlertKey)
+    const next: NotificationReadState = {
+      lastSeenAt: Date.now(),
+      readIds: Array.from(new Set([...readState.readIds, ...keys])).slice(-300),
+    }
+    writeNotificationState(currentUser.id, next)
+    setReadState(next)
+    toast.success('ทำเครื่องหมายว่าอ่านแจ้งเตือนทั้งหมดแล้ว')
+  }, [alerts, currentUser?.id, readState.readIds])
 
   if (!currentUser) return null
 
@@ -181,24 +270,37 @@ export function NotificationBell({ className }: { className?: string }) {
         className="relative flex size-9 items-center justify-center rounded-xl border border-sidebar-border bg-sidebar-accent/70 text-sidebar-accent-foreground transition-colors hover:bg-sidebar-primary hover:text-sidebar-primary-foreground"
       >
         <Bell className="size-4" aria-hidden />
-        {count > 0 && (
+        {unreadCount > 0 && (
           <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 font-ticket text-[10px] font-bold text-white shadow-sm">
-            {count > 99 ? '99+' : count}
+            {unreadCount > 99 ? '99+' : unreadCount}
           </span>
         )}
       </button>
 
       {open && (
         <div className="fixed left-4 right-4 top-16 z-50 rounded-2xl border border-border bg-card p-3 text-card-foreground shadow-xl lg:left-[17.5rem] lg:right-auto lg:top-4 lg:w-80">
-          <div className="mb-2 flex items-center justify-between border-b border-border pb-2">
-            <p className="text-xs font-bold">การแจ้งเตือน ({count})</p>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              className="text-[11px] text-muted-foreground hover:text-foreground"
-            >
-              ปิด
-            </button>
+          <div className="mb-2 flex items-center justify-between gap-2 border-b border-border pb-2">
+            <p className="text-xs font-bold">
+              การแจ้งเตือน ({unreadCount} ยังไม่อ่าน / {alerts.length})
+            </p>
+            <div className="flex items-center gap-2">
+              {unreadCount > 0 && (
+                <button
+                  type="button"
+                  onClick={markAllAsRead}
+                  className="text-[11px] font-medium text-primary hover:underline"
+                >
+                  อ่านแล้วทั้งหมด
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="text-[11px] text-muted-foreground hover:text-foreground"
+              >
+                ปิด
+              </button>
+            </div>
           </div>
 
           {alerts.length === 0 ? (
@@ -210,13 +312,21 @@ export function NotificationBell({ className }: { className?: string }) {
               {alerts.slice(0, 20).map((j) => {
                 const overdue = isOverdue(j)
                 const isCancelled = j.status === 'CANCELLED'
+                const alertKey = getJobAlertKey(j)
+                const isRead = readIdSet.has(alertKey)
                 return (
                   <li key={j.id}>
                     <Link
                       to="/jobs/$jobId"
                       params={{ jobId: j.id }}
-                      onClick={() => setOpen(false)}
-                      className="block rounded-xl p-2 text-xs transition-colors hover:bg-muted"
+                      onClick={() => {
+                        markAlertAsRead(alertKey)
+                        setOpen(false)
+                      }}
+                      className={cn(
+                        'block rounded-xl p-2 text-xs transition-colors hover:bg-muted',
+                        isRead && 'opacity-65',
+                      )}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-ticket font-bold text-primary">{j.jobNo}</span>
