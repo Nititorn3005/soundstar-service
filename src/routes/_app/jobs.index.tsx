@@ -48,6 +48,8 @@ export const Route = createFileRoute('/_app/jobs/')({
   component: JobsList,
 })
 
+type WarrantyStatusChoice = 'AUTO' | 'IN_WARRANTY' | 'OUT_OF_WARRANTY' | 'UNSPECIFIED'
+
 interface SymptomTag {
   label: string
   tone: 'warn' | 'info' | 'muted'
@@ -63,6 +65,40 @@ const TAG_TONE_CLASS: Record<SymptomTag['tone'], string> = {
   warn: 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/60 dark:text-amber-200',
   info: 'border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-700/70 dark:bg-sky-950/60 dark:text-sky-200',
   muted: 'border-border bg-muted/70 text-muted-foreground',
+}
+
+function normalizeWarrantyChoice(v: unknown): WarrantyStatusChoice | undefined {
+  const s = String(v ?? '').trim().toUpperCase()
+  if (
+    s === 'AUTO' ||
+    s === 'IN_WARRANTY' ||
+    s === 'OUT_OF_WARRANTY' ||
+    s === 'UNSPECIFIED'
+  ) {
+    return s
+  }
+  return undefined
+}
+
+function getWarrantyChoice(job: RepairJob): WarrantyStatusChoice | undefined {
+  const direct = normalizeWarrantyChoice(
+    (job as RepairJob & { warrantyStatus?: unknown; warranty_status?: unknown }).warrantyStatus ??
+      (job as RepairJob & { warranty_status?: unknown }).warranty_status,
+  )
+  if (direct) return direct
+
+  const rawItems = (job as RepairJob & { items?: Array<Record<string, unknown>> }).items
+  if (Array.isArray(rawItems)) {
+    for (const it of rawItems) {
+      const val = normalizeWarrantyChoice(it.warrantyStatus ?? it.warranty_status)
+      if (val && val !== 'AUTO') return val
+    }
+    for (const it of rawItems) {
+      const val = normalizeWarrantyChoice(it.warrantyStatus ?? it.warranty_status)
+      if (val) return val
+    }
+  }
+  return undefined
 }
 
 function getStaleDays(job: RepairJob): number {
@@ -134,12 +170,21 @@ function formatSymptomDisplay(job: RepairJob, serials: string[]): SymptomDisplay
   if (/เคยซ่อม/i.test(raw) || /เคยซ่อม/i.test(note)) {
     tags.push({ label: 'เคยซ่อมแล้ว', tone: 'info' })
   }
-  if (/อยู่ในประกัน|มีประกัน/i.test(raw)) {
+
+  const warrantyChoice = getWarrantyChoice(job)
+  if (warrantyChoice === 'IN_WARRANTY') {
     tags.push({ label: 'อยู่ในประกัน', tone: 'info' })
+  } else if (warrantyChoice === 'OUT_OF_WARRANTY') {
+    tags.push({ label: 'นอกประกัน', tone: 'muted' })
+  } else {
+    if (/อยู่ในประกัน|มีประกัน/i.test(raw)) {
+      tags.push({ label: 'อยู่ในประกัน', tone: 'info' })
+    }
+    if (/เกินประกัน|นอกประกัน/i.test(raw)) {
+      tags.push({ label: 'นอกประกัน', tone: 'muted' })
+    }
   }
-  if (/เกินประกัน/i.test(raw)) {
-    tags.push({ label: 'เกินประกัน', tone: 'muted' })
-  }
+
   if (/กล่องหยอดเหรียญ|หยอดเหรียญ/i.test(raw)) {
     tags.push({ label: 'กล่องหยอดเหรียญ', tone: 'muted' })
   }
@@ -148,15 +193,23 @@ function formatSymptomDisplay(job: RepairJob, serials: string[]): SymptomDisplay
     raw
       .replace(/^อาการ\s*/i, '')
       .replace(
-        /(เป็นเครื่องน้ำท่วม|เครื่องน้ำท่วม|เคยซ่อมแล้วค่ะ|เคยซ่อมแล้ว|สินค้าอยู่ในประกัน|มีประกัน|เกินประกัน)/gi,
+        /(เป็นเครื่องน้ำท่วม|เครื่องน้ำท่วม|เคยซ่อมแล้วค่ะ|เคยซ่อมแล้ว|สินค้าอยู่ในประกัน|มีประกัน|เกินประกัน|นอกประกัน)/gi,
         '',
       )
       .replace(/\s{2,}/g, ' ')
       .trim() || raw || '—'
 
+  const warrantyLabel =
+    warrantyChoice === 'IN_WARRANTY'
+      ? 'สถานะประกัน: อยู่ในประกัน'
+      : warrantyChoice === 'OUT_OF_WARRANTY'
+        ? 'สถานะประกัน: นอกประกัน'
+        : ''
+
   const fullText = [
     formatMachineTitle(job),
     serials.length > 0 ? `S/N: ${serials.join(', ')}` : '',
+    warrantyLabel,
     raw,
     note ? `หมายเหตุ: ${note}` : '',
   ]
@@ -182,6 +235,7 @@ function getAllSerials(job: RepairJob): string[] {
 }
 
 function getSearchableText(job: RepairJob): string {
+  const warrantyChoice = getWarrantyChoice(job)
   const parts: string[] = [
     job.jobNo,
     job.customerName,
@@ -193,6 +247,8 @@ function getSearchableText(job: RepairJob): string {
     job.serialNo || '',
     job.symptom,
     job.note || '',
+    warrantyChoice === 'IN_WARRANTY' ? 'อยู่ในประกัน' : '',
+    warrantyChoice === 'OUT_OF_WARRANTY' ? 'นอกประกัน เกินประกัน' : '',
   ]
   const rawItems = (job as RepairJob & { items?: Array<Record<string, unknown>> }).items
   if (Array.isArray(rawItems)) {
