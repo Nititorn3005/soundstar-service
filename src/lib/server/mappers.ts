@@ -22,6 +22,20 @@ const cleanNote = (v: unknown) => {
   return s && s !== '-' ? s : undefined
 }
 
+export type WarrantyStatus = 'AUTO' | 'IN_WARRANTY' | 'OUT_OF_WARRANTY' | 'UNSPECIFIED'
+
+const VALID_WARRANTY_STATUS = new Set<WarrantyStatus>([
+  'AUTO',
+  'IN_WARRANTY',
+  'OUT_OF_WARRANTY',
+  'UNSPECIFIED',
+])
+
+function toWarrantyStatus(v: unknown): WarrantyStatus {
+  const s = String(v ?? '').trim().toUpperCase() as WarrantyStatus
+  return VALID_WARRANTY_STATUS.has(s) ? s : 'AUTO'
+}
+
 export function toStatus(s: unknown): JobStatus {
   // DELIVERED exists in the database enum; the UI treats it as completed.
   if (s === 'DELIVERED') return 'COMPLETED'
@@ -181,6 +195,7 @@ function mapJobItems(r: Row, baseBm: { brand: string; model: string }) {
         serialNumber: str(r.serial_number),
         serialNo: str(r.serial_number),
         purchaseDate: str(r.purchase_date),
+        warrantyStatus: toWarrantyStatus(r.warranty_status ?? r.warrantyStatus),
         symptom: r.symptom ?? '',
         details: cleanNote(r.details),
         diagnosis: cleanNote(r.diagnosis),
@@ -206,6 +221,7 @@ function mapJobItems(r: Row, baseBm: { brand: string; model: string }) {
     serialNumber: str(item.serial_number),
     serialNo: str(item.serial_number),
     purchaseDate: str(item.purchase_date),
+    warrantyStatus: toWarrantyStatus(item.warranty_status ?? item.warrantyStatus),
     symptom: String(item.symptom ?? ''),
     details: cleanNote(item.details),
     diagnosis: cleanNote(item.diagnosis),
@@ -216,12 +232,14 @@ function mapJobItems(r: Row, baseBm: { brand: string; model: string }) {
 
 export function toRepairJobItemPatch(entry: {
   id: string
+  warrantyStatus?: WarrantyStatus | null
   diagnosis?: string | null
   resolution?: string | null
   result?: string | null
 }) {
   return {
     id: entry.id,
+    warranty_status: entry.warrantyStatus ?? null,
     diagnosis: entry.diagnosis?.trim() || null,
     resolution: entry.resolution?.trim() || null,
     result: entry.result?.trim() || null,
