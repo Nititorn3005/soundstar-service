@@ -17,6 +17,10 @@ import type {
 type Row = Record<string, any>
 
 const str = (v: unknown) => (v == null ? undefined : String(v))
+const cleanNote = (v: unknown) => {
+  const s = str(v)?.trim()
+  return s && s !== '-' ? s : undefined
+}
 
 export function toStatus(s: unknown): JobStatus {
   // DELIVERED exists in the database enum; the UI treats it as completed.
@@ -178,10 +182,10 @@ function mapJobItems(r: Row, baseBm: { brand: string; model: string }) {
         serialNo: str(r.serial_number),
         purchaseDate: str(r.purchase_date),
         symptom: r.symptom ?? '',
-        details: str(r.details),
-        diagnosis: str(r.diagnosis),
-        resolution: str(r.resolution),
-        result: str(r.result),
+        details: cleanNote(r.details),
+        diagnosis: cleanNote(r.diagnosis),
+        resolution: cleanNote(r.resolution),
+        result: cleanNote(r.result),
       },
     ]
   }
@@ -203,11 +207,25 @@ function mapJobItems(r: Row, baseBm: { brand: string; model: string }) {
     serialNo: str(item.serial_number),
     purchaseDate: str(item.purchase_date),
     symptom: String(item.symptom ?? ''),
-    details: str(item.details),
-    diagnosis: str(item.diagnosis),
-    resolution: str(item.resolution),
-    result: str(item.result),
+    details: cleanNote(item.details),
+    diagnosis: cleanNote(item.diagnosis),
+    resolution: cleanNote(item.resolution),
+    result: cleanNote(item.result),
   }))
+}
+
+export function toRepairJobItemPatch(entry: {
+  id: string
+  diagnosis?: string | null
+  resolution?: string | null
+  result?: string | null
+}) {
+  return {
+    id: entry.id,
+    diagnosis: entry.diagnosis?.trim() || null,
+    resolution: entry.resolution?.trim() || null,
+    result: entry.result?.trim() || null,
+  }
 }
 
 export function toJob(r: Row, parts: JobPart[]): RepairJob {
@@ -227,17 +245,17 @@ export function toJob(r: Row, parts: JobPart[]): RepairJob {
     ...baseBm,
     serialNo: str(r.serial_number) || undefined,
     symptom: r.symptom,
-    details: str(r.details) || undefined,
+    details: cleanNote(r.details),
     items,
     receivedBy: r.created_by,
     technicianId: str(r.technician_id),
     appointmentAt: str(r.appointment_at),
     urgency: ((r.urgency as Urgency) ?? 'NORMAL') as Urgency,
     status: toStatus(r.status),
-    note: str(r.note) || undefined,
-    diagnosis: str(r.diagnosis) || undefined,
-    resolution: str(r.resolution) || undefined,
-    result: str(r.result) || undefined,
+    note: cleanNote(r.note),
+    diagnosis: cleanNote(r.diagnosis),
+    resolution: cleanNote(r.resolution),
+    result: cleanNote(r.result),
     photos: Array.isArray(r.repair_job_photos) ? r.repair_job_photos.length : 0,
     history,
     parts,
