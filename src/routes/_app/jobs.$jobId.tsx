@@ -1695,7 +1695,6 @@ function JobView({ job }: { job: RepairJob }) {
             </div>
           </div>
 
-          {/* ==================== แถบปุ่มคำสั่ง: ปุ่มหลัก + สถานะอื่น ▾ + เมนูการดำเนินการ + พิมพ์เอกสาร ==================== */}
           <div className="no-print mt-4 flex flex-wrap items-center gap-2">
             {primaryNextStatus && (canWork || role === 'FRONT') ? (
               <div className="relative inline-flex items-center">
@@ -1807,7 +1806,6 @@ function JobView({ job }: { job: RepairJob }) {
               </div>
             ) : null}
 
-            {/* เมนู 1: การดำเนินการ */}
             <div className="relative">
               <Button
                 type="button"
@@ -1911,7 +1909,6 @@ function JobView({ job }: { job: RepairJob }) {
               )}
             </div>
 
-            {/* เมนู 2: พิมพ์เอกสาร */}
             <div className="relative">
               <Button
                 type="button"
@@ -2454,9 +2451,17 @@ function CallLogDialog({
 }) {
   const { changeStatus } = useAppStore()
   const [callNote, setCallNote] = React.useState('')
+  const [saving, setSaving] = React.useState(false)
+
+  React.useEffect(() => {
+    if (!open) {
+      setCallNote('')
+      setSaving(false)
+    }
+  }, [open])
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(v) => !saving && onOpenChange(v)}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>บันทึกการโทรติดตามลูกค้า</DialogTitle>
@@ -2468,13 +2473,19 @@ function CallLogDialog({
           className="grid gap-3"
           onSubmit={async (e) => {
             e.preventDefault()
+            if (saving) return
             const trimmed = callNote.trim()
             if (!trimmed) return toast.error('กรุณาระบุรายละเอียดผลการโทรติดต่อ')
-            const res = await changeStatus(job.id, job.status, `📞 ${trimmed}`)
-            if (!res.ok) return toast.error(res.error)
-            toast.success('บันทึกประวัติการโทรเรียบร้อยแล้ว')
-            setCallNote('')
-            onOpenChange(false)
+            setSaving(true)
+            try {
+              const res = await changeStatus(job.id, job.status, `📞 ${trimmed}`)
+              if (!res.ok) return toast.error(res.error)
+              toast.success('บันทึกประวัติการโทรเรียบร้อยแล้ว')
+              setCallNote('')
+              onOpenChange(false)
+            } finally {
+              setSaving(false)
+            }
           }}
         >
           <div>
@@ -2484,6 +2495,7 @@ function CallLogDialog({
                 <button
                   key={tpl}
                   type="button"
+                  disabled={saving}
                   onClick={() => setCallNote(tpl)}
                   className={cn(
                     'rounded-full border px-2.5 py-1 text-[11px] transition-colors',
@@ -2501,6 +2513,7 @@ function CallLogDialog({
             <Textarea
               id="call-log-note"
               rows={3}
+              disabled={saving}
               placeholder="เช่น โทรแจ้งค่าอะไหล่ 1,250 บาท ลูกค้าตกลงซ่อม นัดเข้าวันศุกร์ 10:00 น."
               value={callNote}
               onChange={(e) => setCallNote(e.target.value)}
@@ -2508,8 +2521,8 @@ function CallLogDialog({
             />
           </Field>
           <DialogFooter>
-            <Button type="submit" size="lg">
-              <PhoneCall className="mr-1.5 size-4" /> บันทึกประวัติการโทร
+            <Button type="submit" size="lg" disabled={saving}>
+              <PhoneCall className="mr-1.5 size-4" /> {saving ? 'กำลังบันทึก...' : 'บันทึกประวัติการโทร'}
             </Button>
           </DialogFooter>
         </form>
@@ -3662,9 +3675,18 @@ function IssuePartDialog({
 }) {
   const { inventory, moveStock } = useAppStore()
   const [partId, setPartId] = React.useState('')
+  const [submitting, setSubmitting] = React.useState(false)
   const item = inventory.find((i) => i.id === partId)
+
+  React.useEffect(() => {
+    if (!open) {
+      setPartId('')
+      setSubmitting(false)
+    }
+  }, [open])
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(v) => !submitting && onOpenChange(v)}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>เบิกอะไหล่สำหรับ <JobNo>{job.jobNo}</JobNo></DialogTitle>
@@ -3674,16 +3696,29 @@ function IssuePartDialog({
           className="grid gap-4"
           onSubmit={async (e) => {
             e.preventDefault()
+            if (submitting || !partId) return
             const qty = Number(new FormData(e.currentTarget).get('qty'))
-            const res = await moveStock({ partId, type: 'OUT', qty, jobId: job.id })
-            if (!res.ok) return toast.error(res.error)
-            toast.success(`เบิก ${item?.name} × ${qty} แล้ว คงเหลือ ${res.value.balanceAfter}`)
-            setPartId('')
-            onOpenChange(false)
+            setSubmitting(true)
+            try {
+              const res = await moveStock({ partId, type: 'OUT', qty, jobId: job.id })
+              if (!res.ok) return toast.error(res.error)
+              toast.success(`เบิก ${item?.name} × ${qty} แล้ว คงเหลือ ${res.value.balanceAfter}`)
+              setPartId('')
+              onOpenChange(false)
+            } finally {
+              setSubmitting(false)
+            }
           }}
         >
           <Field label="อะไหล่" htmlFor="issue-part">
-            <select id="issue-part" className="native-select" value={partId} onChange={(e) => setPartId(e.target.value)} required>
+            <select
+              id="issue-part"
+              className="native-select"
+              value={partId}
+              disabled={submitting}
+              onChange={(e) => setPartId(e.target.value)}
+              required
+            >
               <option value="">— เลือกอะไหล่ —</option>
               {inventory.map((i) => (
                 <option key={i.id} value={i.id} disabled={i.onHand === 0}>
@@ -3693,10 +3728,23 @@ function IssuePartDialog({
             </select>
           </Field>
           <Field label="จำนวน" htmlFor="issue-qty" hint={item ? `คงเหลือ ${item.onHand} ${item.unit}` : undefined}>
-            <Input id="issue-qty" name="qty" type="number" min={1} max={item?.onHand} defaultValue={1} inputMode="numeric" className="h-11" required />
+            <Input
+              id="issue-qty"
+              name="qty"
+              type="number"
+              min={1}
+              max={item?.onHand}
+              defaultValue={1}
+              disabled={submitting}
+              inputMode="numeric"
+              className="h-11"
+              required
+            />
           </Field>
           <DialogFooter>
-            <Button type="submit" size="lg" disabled={!partId}>ยืนยันการเบิก</Button>
+            <Button type="submit" size="lg" disabled={!partId || submitting}>
+              {submitting ? 'กำลังเบิก...' : 'ยืนยันการเบิก'}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>
