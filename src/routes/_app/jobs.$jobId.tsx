@@ -197,6 +197,81 @@ function getJobItems(job: RepairJob): NormalizedJobItem[] {
   ]
 }
 
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // fallback below
+    }
+  }
+  if (typeof document === 'undefined') return false
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  textarea.select()
+  textarea.setSelectionRange(0, text.length)
+  let ok = false
+  try {
+    ok = document.execCommand('copy')
+  } catch {
+    ok = false
+  } finally {
+    textarea.remove()
+  }
+  return ok
+}
+
+function buildJobSummaryText(params: {
+  job: RepairJob
+  items: NormalizedJobItem[]
+  elapsedLabel: string
+  jobUrl: string
+  warrantyMatches: WarrantyMatch[]
+}): string {
+  const { job, items, elapsedLabel, jobUrl, warrantyMatches } = params
+  const apptText = job.appointmentAt ? fmtDateTime(job.appointmentAt) : 'ยังไม่ระบุนัด'
+
+  const machineBlocks = items.flatMap((it, idx) => {
+    const bm = formatBrandModel(it)
+    const snText = it.serialNo && it.serialNo.trim() !== '-' ? ` · S/N ${it.serialNo.trim()}` : ''
+    const title = items.length > 1 ? `เครื่องที่ ${idx + 1}/${items.length}` : 'เครื่องซ่อม'
+    const lines = [
+      `🧺 ${title}: ${it.machineType} · ${bm}${snText}`,
+      `   อาการ: ${it.symptom || '—'}`,
+    ]
+    if (it.diagnosis?.trim()) lines.push(`   ตรวจพบ: ${it.diagnosis.trim()}`)
+    if (it.resolution?.trim()) lines.push(`   วิธีแก้: ${it.resolution.trim()}`)
+    if (it.result?.trim()) lines.push(`   ผลซ่อม: ${it.result.trim()}`)
+    return lines
+  })
+
+  const partsSummary =
+    job.parts.length > 0
+      ? `💰 อะไหล่ที่เบิก: ${job.parts.length} รายการ (รวม ${job.parts.reduce((s, p) => s + (p.qty || 0), 0)} ชิ้น)`
+      : '💰 อะไหล่ที่เบิก: ยังไม่มี'
+
+  const warrantyLine =
+    warrantyMatches.length > 0
+      ? `📌 ประกัน 30 วัน: เคยปิดงาน ${warrantyMatches[0].job.jobNo} (${warrantyMatches[0].daysAgo} วันที่แล้ว)`
+      : null
+
+  return [
+    `📋 สรุปงานซ่อม · ${job.jobNo}`,
+    `📌 สถานะ: ${STATUS_LABEL[job.status]} · ${URGENCY_LABEL[job.urgency]} (${elapsedLabel})`,
+    ...(warrantyLine ? [warrantyLine] : []),
+    `👤 ลูกค้า: ${job.customerName} · โทร ${job.phone}`,
+    `   นัดหมาย: ${apptText}`,
+    ...machineBlocks,
+    partsSummary,
+    `🔗 ${jobUrl}`,
+  ].join('\n')
+}
+
 function getRepairApprovedAt(job: RepairJob): string | null {
   const raw = job as RepairJob & { repairApprovedAt?: string | null; repair_approved_at?: string | null }
   if (raw.repairApprovedAt) return raw.repairApprovedAt
@@ -459,6 +534,7 @@ function JobView({ job }: { job: RepairJob }) {
   const [callLogOpen, setCallLogOpen] = React.useState(false)
   const [quoteOpen, setQuoteOpen] = React.useState(false)
   const [copiedLine, setCopiedLine] = React.useState(false)
+  const [copiedSummary, setCopiedSummary] = React.useState(false)
   const [returningPartIdx, setReturningPartIdx] = React.useState<number | null>(null)
   const [printMode, setPrintMode] = React.useState<'FIELD' | 'QUOTE'>('FIELD')
 
@@ -810,6 +886,29 @@ function JobView({ job }: { job: RepairJob }) {
     setPrintRequest({ mode: 'QUOTE', seq: Date.now() })
   }
 
+  const handleCopyJobSummary = async () => {
+    setOpenMenu(null)
+    const origin =
+      typeof window !== 'undefined'
+        ? window.location.origin
+        : 'https://soundstar-service-01.netlify.app'
+    const summary = buildJobSummaryText({
+      job,
+      items: jobItems,
+      elapsedLabel: elapsedInfo.label,
+      jobUrl: `${origin}/jobs/${job.id}`,
+      warrantyMatches,
+    })
+    const ok = await copyTextWithFallback(summary)
+    if (!ok) {
+      toast.error('ไม่สามารถคัดลอกสรุปงานได้ กรุณาลองใหม่อีกครั้ง')
+      return
+    }
+    setCopiedSummary(true)
+    toast.success('คัดลอกสรุปงานแล้ว')
+    window.setTimeout(() => setCopiedSummary(false), 2000)
+  }
+
   const handleCopyTechLine = async () => {
     setOpenMenu(null)
     const origin =
@@ -856,14 +955,14 @@ function JobView({ job }: { job: RepairJob }) {
       `🔗 ดูรายละเอียด/อัปเดตงาน: ${jobUrl}`,
     ].join('\n')
 
-    try {
-      await navigator.clipboard.writeText(message)
-      setCopiedLine(true)
-      toast.success('คัดลอกข้อความแจ้งช่างแล้ว นำไปวางใน LINE ได้ทันที')
-      setTimeout(() => setCopiedLine(false), 3000)
-    } catch {
+    const ok = await copyTextWithFallback(message)
+    if (!ok) {
       toast.error('ไม่สามารถคัดลอกอัตโนมัติได้ กรุณาลองใหม่อีกครั้ง')
+      return
     }
+    setCopiedLine(true)
+    toast.success('คัดลอกข้อความแจ้งช่างแล้ว นำไปวางใน LINE ได้ทันที')
+    window.setTimeout(() => setCopiedLine(false), 3000)
   }
 
   const handleReturnPart = async (partId: string, qty: number, partName: string, idx: number) => {
@@ -1599,7 +1698,7 @@ function JobView({ job }: { job: RepairJob }) {
             </div>
           </div>
 
-          {/* ==================== แถบปุ่มคำสั่ง: ปุ่มหลัก + สถานะอื่น ▾ (Bottom Sheet บนมือถือ) ==================== */}
+          {/* ==================== แถบปุ่มคำสั่ง: ปุ่มหลัก + สถานะอื่น ▾ + คัดลอกสรุปงาน ==================== */}
           <div className="no-print mt-4 flex flex-wrap items-center gap-2">
             {primaryNextStatus && (canWork || role === 'FRONT') ? (
               <div className="relative inline-flex items-center">
@@ -1608,7 +1707,7 @@ function JobView({ job }: { job: RepairJob }) {
                   disabled={Boolean(changingStatusTo) || isClosing || revertingStatus}
                   onClick={() => handleQuickStatusChange(primaryNextStatus)}
                   className={cn(
-                    'bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/90',
+                    'whitespace-nowrap shrink-0 bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/90',
                     secondaryNextStatuses.length > 0 && 'rounded-r-none border-r border-sidebar-primary-foreground/25 pr-3',
                   )}
                 >
@@ -1627,7 +1726,7 @@ function JobView({ job }: { job: RepairJob }) {
                       aria-haspopup="menu"
                       disabled={Boolean(changingStatusTo) || isClosing || revertingStatus}
                       onClick={() => setOpenMenu((prev) => (prev === 'STATUS' ? null : 'STATUS'))}
-                      className="rounded-l-none px-2.5 text-xs font-semibold"
+                      className="whitespace-nowrap shrink-0 rounded-l-none px-2.5 text-xs font-semibold"
                     >
                       <span>สถานะอื่น</span>
                       <ChevronDown className={cn('ml-1 size-4 transition-transform', openMenu === 'STATUS' && 'rotate-180')} />
@@ -1635,7 +1734,6 @@ function JobView({ job }: { job: RepairJob }) {
 
                     {openMenu === 'STATUS' && (
                       <>
-                        {/* Backdrop สำหรับ Bottom Sheet บนมือถือ */}
                         <div
                           className="fixed inset-0 z-40 bg-black/40 sm:hidden"
                           onClick={() => setOpenMenu(null)}
@@ -1712,6 +1810,20 @@ function JobView({ job }: { job: RepairJob }) {
               </div>
             ) : null}
 
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={handleCopyJobSummary}
+              className="whitespace-nowrap shrink-0"
+            >
+              {copiedSummary ? (
+                <Check className="mr-1.5 size-4 text-emerald-600" />
+              ) : (
+                <Copy className="mr-1.5 size-4" />
+              )}
+              {copiedSummary ? '✓ คัดลอกแล้ว' : '📋 คัดลอกสรุปงาน'}
+            </Button>
+
             {/* เมนู 1: การดำเนินการ */}
             <div className="relative">
               <Button
@@ -1720,6 +1832,7 @@ function JobView({ job }: { job: RepairJob }) {
                 aria-expanded={openMenu === 'ACTION'}
                 aria-haspopup="menu"
                 onClick={() => setOpenMenu((prev) => (prev === 'ACTION' ? null : 'ACTION'))}
+                className="whitespace-nowrap shrink-0"
               >
                 {copiedLine ? (
                   <Check className="mr-1.5 size-4 text-emerald-600" />
@@ -1809,6 +1922,7 @@ function JobView({ job }: { job: RepairJob }) {
                 aria-expanded={openMenu === 'PRINT'}
                 aria-haspopup="menu"
                 onClick={() => setOpenMenu((prev) => (prev === 'PRINT' ? null : 'PRINT'))}
+                className="whitespace-nowrap shrink-0"
               >
                 <Printer className="mr-1.5 size-4" />
                 พิมพ์เอกสาร
@@ -1901,7 +2015,6 @@ function JobView({ job }: { job: RepairJob }) {
               )}
             </Panel>
 
-            {/* คงส่วนที่เหลือของไฟล์เดิมไว้ครบถ้วน */}
             <Panel
               title={`รายการเครื่องซ่อม (${jobItems.length} เครื่อง)`}
               action={
