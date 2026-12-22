@@ -43,6 +43,15 @@ const ACCEPT = ['image/jpeg', 'image/png', 'image/webp', 'image/heic']
 const WARRANTY_DAYS = 30
 const UNKNOWN_VALUE = '__UNKNOWN__'
 
+type WarrantyStatusChoice = 'AUTO' | 'IN_WARRANTY' | 'OUT_OF_WARRANTY' | 'UNSPECIFIED'
+
+const WARRANTY_OPTIONS: ReadonlyArray<{ value: WarrantyStatusChoice; label: string }> = [
+  { value: 'AUTO', label: 'อัตโนมัติ (ตามวันที่ซื้อ)' },
+  { value: 'IN_WARRANTY', label: 'อยู่ในประกัน' },
+  { value: 'OUT_OF_WARRANTY', label: 'นอกประกัน' },
+  { value: 'UNSPECIFIED', label: 'ไม่ระบุ' },
+]
+
 interface ThaiAddressEntry {
   district: string // ตำบล/แขวง
   amphoe: string // อำเภอ/เขต
@@ -56,6 +65,7 @@ interface JobItemState {
   model: string
   serialNumber?: string
   purchaseDate?: string
+  warrantyStatus?: WarrantyStatusChoice
   symptom: string
   details?: string
 }
@@ -123,8 +133,14 @@ function buildTechLineMessage(params: {
   const machineLines = items.map((item, idx) => {
     const modelPart = item.model.trim() && item.model.trim() !== '-' ? ` รุ่น ${item.model.trim()}` : ''
     const snPart = item.serialNumber?.trim() ? ` (S/N: ${item.serialNumber.trim()})` : ''
+    const warrantyPart =
+      item.warrantyStatus === 'IN_WARRANTY'
+        ? ' · [อยู่ในประกัน]'
+        : item.warrantyStatus === 'OUT_OF_WARRANTY'
+          ? ' · [นอกประกัน]'
+          : ''
     const prefix = items.length > 1 ? `  ${idx + 1}. ` : '  • '
-    return `${prefix}${item.brand.trim()}${modelPart} (${item.applianceType})${snPart}\n     อาการ: ${item.symptom.trim()}`
+    return `${prefix}${item.brand.trim()}${modelPart} (${item.applianceType})${snPart}${warrantyPart}\n     อาการ: ${item.symptom.trim()}`
   })
 
   return [
@@ -228,7 +244,13 @@ function NewJob() {
   }
 
   const [items, setItems] = React.useState<JobItemState[]>([
-    { applianceType: MACHINE_TYPES[0] || 'เครื่องซักฝาบน', brand: '', model: '', symptom: '' },
+    {
+      applianceType: MACHINE_TYPES[0] || 'เครื่องซักฝาบน',
+      brand: '',
+      model: '',
+      warrantyStatus: 'AUTO',
+      symptom: '',
+    },
   ])
 
   const warrantyMatches = React.useMemo<WarrantyMatch[]>(() => {
@@ -370,6 +392,7 @@ function NewJob() {
       brand: pastJob.brand || '',
       model: pastJob.model && pastJob.model !== '-' ? pastJob.model : '',
       serialNumber: pastJob.serialNo && pastJob.serialNo !== '-' ? pastJob.serialNo : '',
+      warrantyStatus: 'AUTO',
       symptom: '',
     }
     setItems((prev) => {
@@ -402,7 +425,13 @@ function NewJob() {
   const handleAddItem = () => {
     setItems((prev) => [
       ...prev,
-      { applianceType: MACHINE_TYPES[0] || 'เครื่องซักฝาบน', brand: '', model: '', symptom: '' },
+      {
+        applianceType: MACHINE_TYPES[0] || 'เครื่องซักฝาบน',
+        brand: '',
+        model: '',
+        warrantyStatus: 'AUTO',
+        symptom: '',
+      },
     ])
   }
 
@@ -414,7 +443,11 @@ function NewJob() {
     setItems((prev) => prev.filter((_, i) => i !== index))
   }
 
-  const handleItemChange = (index: number, field: keyof JobItemState, value: string) => {
+  const handleItemChange = <K extends keyof JobItemState>(
+    index: number,
+    field: K,
+    value: JobItemState[K],
+  ) => {
     setItems((prev) =>
       prev.map((item, i) => (i === index ? { ...item, [field]: value } : item)),
     )
@@ -510,6 +543,7 @@ function NewJob() {
         model: i.model.trim() || '',
         serialNumber: i.serialNumber?.trim() || undefined,
         purchaseDate: i.purchaseDate || undefined,
+        warrantyStatus: i.warrantyStatus || 'AUTO',
         symptom: i.symptom.trim(),
         details: i.details?.trim() || undefined,
       })),
@@ -989,15 +1023,34 @@ function NewJob() {
                         </div>
                       )}
 
-                      <Field label="วันที่ซื้อ" htmlFor={`purchaseDate-${index}`} hint="ถ้ามี / ไม่บังคับกรอก">
-                        <Input
-                          id={`purchaseDate-${index}`}
-                          type="date"
-                          className="h-11"
-                          value={item.purchaseDate || ''}
-                          onChange={(e) => handleItemChange(index, 'purchaseDate', e.target.value)}
-                        />
-                      </Field>
+                      <div className="grid gap-4 sm:col-span-2 sm:grid-cols-2">
+                        <Field label="วันที่ซื้อ" htmlFor={`purchaseDate-${index}`} hint="ถ้ามี / ไม่บังคับกรอก">
+                          <Input
+                            id={`purchaseDate-${index}`}
+                            type="date"
+                            className="h-11"
+                            value={item.purchaseDate || ''}
+                            onChange={(e) => handleItemChange(index, 'purchaseDate', e.target.value)}
+                          />
+                        </Field>
+
+                        <Field label="สถานะการรับประกัน" htmlFor={`warrantyStatus-${index}`} hint="เลือกได้แม้ไม่ทราบวันที่ซื้อ">
+                          <select
+                            id={`warrantyStatus-${index}`}
+                            className="native-select"
+                            value={item.warrantyStatus || 'AUTO'}
+                            onChange={(e) =>
+                              handleItemChange(index, 'warrantyStatus', e.target.value as WarrantyStatusChoice)
+                            }
+                          >
+                            {WARRANTY_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </Field>
+                      </div>
 
                       <Field label="อาการเสีย" htmlFor={`symptom-${index}`} required className="sm:col-span-2">
                         <Input
