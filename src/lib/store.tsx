@@ -86,16 +86,24 @@ type AppStore = {
 const Ctx = React.createContext<AppStore | null>(null);
 const fail = (error: string) => ({ ok: false as const, error });
 
+function normalizeCompany(raw?: Partial<Company> | null): Company {
+  const phones = raw?.phones ?? raw?.phone ?? "";
+  const phone = raw?.phone ?? raw?.phones ?? "";
+  return {
+    ...(raw ?? {}),
+    nameTh: raw?.nameTh ?? "",
+    nameEn: raw?.nameEn ?? "",
+    address: raw?.address ?? "",
+    phone,
+    phones,
+  } as Company;
+}
+
 export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const [currentUser, setCurrentUser] = React.useState<Profile | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState("");
-  const [company, setCompany] = React.useState<Company>({
-    nameTh: "",
-    nameEn: "",
-    address: "",
-    phones: "",
-  });
+  const [company, setCompany] = React.useState<Company>(() => normalizeCompany(null));
   const [profiles, setProfiles] = React.useState<Profile[]>([]);
   const [jobs, setJobs] = React.useState<RepairJob[]>([]);
   const [inventory, setInventory] = React.useState<InventoryItem[]>([]);
@@ -105,7 +113,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     try {
       const data = await getAppData();
       setCurrentUser(data.currentUser);
-      setCompany(data.company);
+      setCompany(normalizeCompany(data.company));
       setProfiles(data.profiles);
       setJobs(data.jobs);
       setInventory(data.inventory);
@@ -114,7 +122,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     } catch {
       setCurrentUser(null);
       const publicCompany = await getPublicCompany().catch(() => null);
-      if (publicCompany) setCompany(publicCompany);
+      if (publicCompany) setCompany(normalizeCompany(publicCompany));
       setLoadError("โหลดข้อมูลระบบไม่สำเร็จ กรุณาเข้าสู่ระบบอีกครั้ง");
       throw new Error("Refresh failed");
     } finally {
@@ -183,17 +191,26 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       return mutate(() => createRepairJob({ data: input }));
     },
 
-    // อัปเดตหน้าจอทันที (0ms) เมื่อกดบันทึกผลซ่อมหรือแก้ไขข้อมูลลูกค้า
     async updateJob(id, patch) {
       const oldJobs = [...jobs];
       const now = new Date().toISOString();
+      const normalizedPatch: Partial<RepairJob> & Record<string, unknown> = {
+        ...patch,
+      };
+      if (patch.returnReason && !normalizedPatch.return_reason) {
+        normalizedPatch.return_reason = patch.returnReason;
+      }
+      if (patch.repairApprovedAt && !normalizedPatch.repair_approved_at) {
+        normalizedPatch.repair_approved_at = patch.repairApprovedAt;
+      }
+
       const nextJobs = jobs.map((j) =>
-        j.id === id ? { ...j, ...patch, updatedAt: now } : j
+        j.id === id ? { ...j, ...normalizedPatch, updatedAt: now } : j,
       ) as RepairJob[];
       setJobs(nextJobs);
 
       try {
-        const result = await updateRepairJob({ data: { id, patch } });
+        const result = await updateRepairJob({ data: { id, patch: normalizedPatch } });
         if (!result.ok) {
           setJobs(oldJobs);
           toast.error(result.error || "บันทึกข้อมูลไม่สำเร็จ");
@@ -220,7 +237,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         const newHistoryItem = {
           id: crypto.randomUUID(),
           from: job.status,
-          to: to,
+          to,
           at: now,
           by: currentUser?.id ?? "",
           note: note ? note.trim() : null,
@@ -271,7 +288,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       const oldJobs = [...jobs];
 
       const nextJobs = jobs.map((j) =>
-        j.id === id ? { ...j, technicianId, updatedAt: new Date().toISOString() } : j
+        j.id === id ? { ...j, technicianId, updatedAt: new Date().toISOString() } : j,
       ) as RepairJob[];
 
       setJobs(nextJobs);
@@ -293,7 +310,6 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       }
     },
 
-    // อัปเดตทั้งสต๊อกและรายการอะไหล่ในใบงานทันที (0ms)
     async moveStock(input) {
       const oldInventory = [...inventory];
       const oldJobs = [...jobs];
@@ -302,8 +318,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
       const nextInventory = inventory.map((item) => {
         if (item.id !== input.partId) return item;
+        const current = item.onHand ?? item.qty ?? 0;
         const delta = input.type === "IN" ? input.qty : input.type === "OUT" ? -input.qty : 0;
-        return { ...item, onHand: Math.max(0, item.onHand + delta) };
+        const nextQty = Math.max(0, current + delta);
+        return { ...item, onHand: nextQty, qty: nextQty };
       }) as InventoryItem[];
 
       setInventory(nextInventory);
@@ -443,9 +461,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
     async updateCompany(c) {
       const oldCompany = { ...company };
-      setCompany(c);
+      const normalized = normalizeCompany(c);
+      setCompany(normalized);
       try {
-        const result = await saveCompany({ data: { ...c, id: company.id } });
+        const result = await saveCompany({ data: { ...normalized, id: company.id } });
         if (!result.ok) {
           setCompany(oldCompany);
           toast.error(result.error || "บันทึกข้อมูลบริษัทไม่สำเร็จ");
