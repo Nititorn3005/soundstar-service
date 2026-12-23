@@ -380,6 +380,8 @@ const jobPatchSchema = z.object({
   appointmentAt: z.string().nullish(),
   repairApprovedAt: z.string().nullish(),
   repair_approved_at: z.string().nullish(),
+  completionRequestedAt: z.string().nullable().optional(),
+  completion_requested_at: z.string().nullable().optional(),
   returnReason: returnReasonSchema,
   return_reason: returnReasonSchema,
   itemResults: z.array(itemResultPatchSchema).nullish(),
@@ -447,6 +449,17 @@ export const updateRepairJob = createServerFn({ method: "POST" })
         data.patch.repairApprovedAt ?? data.patch.repair_approved_at;
       if (approvedAt !== undefined && "repair_approved_at" in jobRow) {
         dbPatch.repair_approved_at = approvedAt;
+      }
+
+      const completionRequestedAt =
+        data.patch.completionRequestedAt !== undefined
+          ? data.patch.completionRequestedAt
+          : data.patch.completion_requested_at;
+      if (
+        completionRequestedAt !== undefined &&
+        "completion_requested_at" in jobRow
+      ) {
+        dbPatch.completion_requested_at = completionRequestedAt;
       }
 
       const returnReason = data.patch.returnReason ?? data.patch.return_reason;
@@ -701,6 +714,10 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
         } else if (job.status === "COMPLETED") {
           updatePayload.repair_approved_at = null;
         }
+      }
+
+      if (data.to === "COMPLETED" && "completion_requested_at" in jobRow) {
+        updatePayload.completion_requested_at = null;
       }
 
       const { error } = await admin
