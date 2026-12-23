@@ -2228,20 +2228,6 @@ function RepairNotes({ job, items, editable }: { job: RepairJob; items: Normaliz
           setSaving(true)
           try {
             const first = notesByItem[items[0]?.id] ?? { diagnosis: '', resolution: '', result: '' }
-            const updatedItems = items.map((it) => {
-              const entry = notesByItem[it.id] ?? {
-                diagnosis: it.diagnosis ?? '',
-                resolution: it.resolution ?? '',
-                result: it.result ?? '',
-              }
-              return {
-                ...it,
-                diagnosis: entry.diagnosis.trim() || undefined,
-                resolution: entry.resolution.trim() || undefined,
-                result: entry.result.trim() || undefined,
-              }
-            })
-
             const itemResults = items.map((it) => {
               const entry = notesByItem[it.id] ?? {
                 diagnosis: it.diagnosis ?? '',
@@ -2261,9 +2247,6 @@ function RepairNotes({ job, items, editable }: { job: RepairJob; items: Normaliz
               resolution: first.resolution.trim() || undefined,
               result: first.result.trim() || undefined,
               itemResults,
-            }
-            if (items.length > 1 || Array.isArray((job as RepairJob & { items?: unknown }).items)) {
-              payload.items = updatedItems
             }
 
             const res = await updateJob(job.id, payload as Partial<RepairJob>)
