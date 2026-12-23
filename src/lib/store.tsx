@@ -51,6 +51,11 @@ type RefreshOptions = {
   silent?: boolean;
 };
 
+type JobCompletionPatch = Partial<RepairJob> & {
+  completionRequestedAt?: string | null;
+  completion_requested_at?: string | null;
+};
+
 type AppStore = {
   currentUser: Profile | null;
   loading: boolean;
@@ -64,7 +69,7 @@ type AppStore = {
   signOut: () => Promise<void>;
   refresh: (options?: RefreshOptions) => Promise<boolean>;
   createJob: (input: NewJobInput) => Promise<Result<RepairJob>>;
-  updateJob: (id: string, patch: Partial<RepairJob>) => Promise<Result>;
+  updateJob: (id: string, patch: JobCompletionPatch) => Promise<Result>;
   changeStatus: (id: string, to: JobStatus, note?: string) => Promise<Result>;
   assignTechnician: (id: string, technicianId: string) => Promise<Result>;
   moveStock: (input: StockMoveInput) => Promise<Result<InventoryTx>>;
@@ -201,7 +206,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     async updateJob(id, patch) {
       const oldJobs = [...jobs];
       const now = new Date().toISOString();
-      const normalizedPatch: Partial<RepairJob> & Record<string, unknown> = {
+      const normalizedPatch: JobCompletionPatch & Record<string, unknown> = {
         ...patch,
       };
       if (patch.returnReason && !normalizedPatch.return_reason) {
@@ -210,6 +215,11 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       if (patch.repairApprovedAt && !normalizedPatch.repair_approved_at) {
         normalizedPatch.repair_approved_at = patch.repairApprovedAt;
       }
+      if (patch.completionRequestedAt !== undefined && patch.completion_requested_at === undefined) {
+        normalizedPatch.completion_requested_at = patch.completionRequestedAt;
+      } else if (patch.completion_requested_at !== undefined && patch.completionRequestedAt === undefined) {
+        normalizedPatch.completionRequestedAt = patch.completion_requested_at;
+      }
 
       const nextJobs = jobs.map((j) =>
         j.id === id ? { ...j, ...normalizedPatch, updatedAt: now } : j,
@@ -217,7 +227,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       setJobs(nextJobs);
 
       try {
-        const result = await updateRepairJob({ data: { id, patch: normalizedPatch } });
+        const result = await updateRepairJob({
+          data: { id, patch: normalizedPatch as Partial<RepairJob> },
+        });
         if (!result.ok) {
           setJobs(oldJobs);
           toast.error(result.error || "บันทึกข้อมูลไม่สำเร็จ");
@@ -251,8 +263,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           by: currentUser?.id ?? "",
           note: note ? note.trim() : null,
         };
+        const completionPatch =
+          to === "COMPLETED"
+            ? { completionRequestedAt: null, completion_requested_at: null }
+            : {};
         return {
           ...job,
+          ...completionPatch,
           status: to,
           history: [...currentHistory, newHistoryItem],
           updatedAt: now,
