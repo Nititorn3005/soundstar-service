@@ -145,6 +145,8 @@ export interface Job {
   repairApprovedAt?: string
   repair_approved_at?: string
   repairApprovedBy?: string
+  completionRequestedAt?: string | null
+  completion_requested_at?: string | null
   returnReason?: ReturnReason
   return_reason?: ReturnReason
 }
