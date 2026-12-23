@@ -261,6 +261,9 @@ export function toJob(r: Row, parts: JobPart[]): RepairJob {
   const history = mergeJobHistory(r)
   const items = mapJobItems(r, baseBm)
   const repairApprovedAt = str(r.repair_approved_at ?? r.repairApprovedAt)
+  const completionRequestedAt = str(
+    r.completion_requested_at ?? r.completionRequestedAt,
+  )
   const returnReason = toReturnReason(r.return_reason ?? r.returnReason)
 
   return {
@@ -288,6 +291,8 @@ export function toJob(r: Row, parts: JobPart[]): RepairJob {
     result: cleanNote(r.result),
     repairApprovedAt,
     repair_approved_at: repairApprovedAt,
+    completionRequestedAt,
+    completion_requested_at: completionRequestedAt,
     returnReason,
     return_reason: returnReason,
     photos: Array.isArray(r.repair_job_photos) ? r.repair_job_photos.length : 0,
