@@ -8,6 +8,7 @@ import {
   PackageX,
   PlusCircle,
   Sparkles,
+  Truck,
   UserX,
   Wrench,
   type LucideIcon,
@@ -15,7 +16,7 @@ import {
 
 import { EmptyState, JobNo, PageHeader, Panel, StatusBadge } from '@/components/app/shell'
 import { Button } from '@/components/ui/button'
-import { OPEN_STATUSES, fmtDateTime, isOverdue } from '@/lib/domain'
+import { OPEN_STATUSES, fmtDateTime, isOverdue, type RepairJob } from '@/lib/domain'
 import { useAppStore } from '@/lib/store'
 import { cn } from '@/lib/utils'
 
@@ -28,6 +29,12 @@ function sameDay(a: Date, b: Date) {
   return a.toDateString() === b.toDateString()
 }
 
+function isJobOverdue(job: RepairJob): boolean {
+  if (job.status === 'PENDING_RETURN') return false
+  const due = job.appointmentAt ?? job.dueDate
+  return isOverdue(due, job.status)
+}
+
 function Dashboard() {
   const { jobs: allJobs, inventory, profiles, currentUser } = useAppStore()
   const isTech = currentUser?.role === 'TECH'
@@ -35,13 +42,19 @@ function Dashboard() {
   const now = new Date()
   const lowStock = inventory.filter((i) => i.onHand < i.minQty || i.onHand === 0)
 
+  const pendingReturnCount = jobs.filter((j) => j.status === 'PENDING_RETURN').length
+  const activeRepairJobs = jobs.filter(
+    (j) => OPEN_STATUSES.includes(j.status) && j.status !== 'PENDING_RETURN',
+  )
+
   const kpis: { label: string; value: number; icon: LucideIcon; tone?: string }[] = [
     { label: 'งานทั้งหมด', value: jobs.length, icon: ClipboardList },
     { label: 'งานใหม่วันนี้', value: jobs.filter((j) => sameDay(new Date(j.receivedAt), now)).length, icon: Sparkles },
     { label: 'ยังไม่มอบหมาย', value: jobs.filter((j) => !j.technicianId && OPEN_STATUSES.includes(j.status)).length, icon: UserX, tone: 'warn' },
     { label: 'กำลังดำเนินการ', value: jobs.filter((j) => j.status === 'IN_PROGRESS').length, icon: Hammer },
     { label: 'รออะไหล่', value: jobs.filter((j) => j.status === 'WAITING_PARTS').length, icon: PackageX, tone: 'warn' },
-    { label: 'เกินกำหนดนัด', value: jobs.filter((j) => isOverdue(j, now)).length, icon: CalendarClock, tone: 'danger' },
+    { label: 'รอส่งเครื่องคืน', value: pendingReturnCount, icon: Truck, tone: 'info' },
+    { label: 'เกินกำหนดนัด', value: jobs.filter((j) => isJobOverdue(j)).length, icon: CalendarClock, tone: 'danger' },
     { label: 'ซ่อมสำเร็จ', value: jobs.filter((j) => j.status === 'COMPLETED').length, icon: CheckCircle2, tone: 'ok' },
     { label: 'อะไหล่ต่ำกว่าขั้นต่ำ', value: lowStock.length, icon: AlertTriangle, tone: 'danger' },
   ]
@@ -49,11 +62,11 @@ function Dashboard() {
   const techs = profiles.filter((p) => p.role === 'TECH' && p.active)
   const workload = techs.map((t) => ({
     tech: t,
-    open: allJobs.filter((j) => j.technicianId === t.id && OPEN_STATUSES.includes(j.status)).length,
+    open: allJobs.filter((j) => j.technicianId === t.id && OPEN_STATUSES.includes(j.status) && j.status !== 'PENDING_RETURN').length,
     done: allJobs.filter((j) => j.technicianId === t.id && j.status === 'COMPLETED').length,
   }))
   const maxLoad = Math.max(1, ...workload.map((w) => w.open + w.done))
-  const queue = jobs.filter((j) => OPEN_STATUSES.includes(j.status)).slice(0, 6)
+  const queue = activeRepairJobs.slice(0, 6)
 
   return (
     <>
@@ -72,7 +85,7 @@ function Dashboard() {
         }
       />
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
         {kpis.map((k, i) => (
           <div
             key={k.label}
@@ -81,6 +94,7 @@ function Dashboard() {
               'relative overflow-hidden rounded-2xl border border-border bg-card p-4 animate-in fade-in slide-in-from-bottom-2 fill-mode-both duration-500 motion-reduce:animate-none',
               k.tone === 'danger' && k.value > 0 && 'border-destructive/40',
               k.tone === 'warn' && k.value > 0 && 'border-warn/60',
+              k.tone === 'info' && k.value > 0 && 'border-indigo-300',
             )}
           >
             <k.icon
@@ -89,6 +103,7 @@ function Dashboard() {
                 'size-5 text-muted-foreground',
                 k.tone === 'danger' && k.value > 0 && 'text-destructive',
                 k.tone === 'warn' && k.value > 0 && 'text-warn',
+                k.tone === 'info' && k.value > 0 && 'text-indigo-600',
                 k.tone === 'ok' && 'text-ok',
               )}
             />
@@ -118,7 +133,7 @@ function Dashboard() {
                   >
                     <div className="flex items-center gap-2 sm:w-36">
                       <JobNo>{j.jobNo}</JobNo>
-                      {isOverdue(j, now) && (
+                      {isJobOverdue(j) && (
                         <span className="rounded bg-destructive/10 px-1.5 text-[10px] font-medium text-destructive">เกินนัด</span>
                       )}
                     </div>
