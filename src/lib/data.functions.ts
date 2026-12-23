@@ -659,17 +659,18 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
           .flatMap((h) => [h.from, h.to])
           .filter((s): s is string => Boolean(s)),
       );
-      const isClosedJob =
-        job.status === "COMPLETED" || job.status === "CANCELLED";
+      const isClosedJob = job.status === "CANCELLED";
       const isRevertToPrevious =
         !isClosedJob &&
         data.to !== job.status &&
         visitedStatuses.has(data.to) &&
-        (leavingPendingReturn
-          ? canRevertFromPendingReturn(profile.role)
-          : profile.role === "ADMIN" ||
-            profile.role === "FRONT" ||
-            job.technicianId === profile.id);
+        (job.status === "COMPLETED"
+          ? profile.role === "ADMIN"
+          : leavingPendingReturn
+            ? canRevertFromPendingReturn(profile.role)
+            : profile.role === "ADMIN" ||
+              profile.role === "FRONT" ||
+              job.technicianId === profile.id);
 
       const nextAllowed = (
         allowedNextStatuses as unknown as (
@@ -716,8 +717,12 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
         }
       }
 
-      if (data.to === "COMPLETED" && "completion_requested_at" in jobRow) {
-        updatePayload.completion_requested_at = null;
+      if ("completion_requested_at" in jobRow) {
+        if (data.to === "COMPLETED") {
+          updatePayload.completion_requested_at = null;
+        } else if (job.status === "COMPLETED") {
+          updatePayload.completion_requested_at = null;
+        }
       }
 
       const { error } = await admin
