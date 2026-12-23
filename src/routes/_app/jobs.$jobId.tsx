@@ -17,16 +17,15 @@ import {
   PhoneCall,
   Plus,
   Printer,
-  RefreshCw,
   RotateCcw,
   Save,
-  ScanBarcode,
   ShieldCheck,
   Sparkles,
   Trash2,
   Undo2,
   Wrench,
   X,
+  XCircle,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { EmptyState, Field, JobNo, Panel, StatusBadge } from '@/components/app/shell'
@@ -42,18 +41,25 @@ import {
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import {
+  RETURN_REASON_LABEL,
   STATUS_LABEL,
   URGENCY_LABEL,
   allowedNextStatuses,
+  canEnterPendingReturn,
+  canRevertFromPendingReturn,
   fmtDateTime,
   isOverdue,
-  type JobStatus,
+  type JobStatus as DomainJobStatus,
   type RepairJob,
-  type Urgency,
+  type ReturnReason,
+  type UrgencyLevel,
 } from '@/lib/domain'
 import { useAppStore } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { analyzeSymptoms } from '@/utils/symptomAnalyzer'
+
+type JobStatus = DomainJobStatus | 'PENDING_RETURN'
+type Urgency = UrgencyLevel
 
 const REPAIR_RESULT_OPTIONS = [
   'ซ่อมสำเร็จ / ใช้งานได้ปกติ',
@@ -77,13 +83,6 @@ const CALL_LOG_TEMPLATES = [
 
 const UNKNOWN_VALUE = '__UNKNOWN__'
 const WARRANTY_DAYS = 30
-
-interface ThaiAddressEntry {
-  district: string
-  amphoe: string
-  province: string
-  zipcode: number | string
-}
 
 interface NormalizedJobItem {
   id: string
@@ -121,6 +120,39 @@ export const Route = createFileRoute('/_app/jobs/$jobId')({
   component: JobDetail,
 })
 
+function isPendingReturn(status: unknown): boolean {
+  const s = String(status ?? '').trim().toUpperCase()
+  return s === 'PENDING_RETURN' || s === 'WAITING_RETURN' || s === 'RETURN_PENDING'
+}
+
+function getStatusLabel(status: unknown): string {
+  if (isPendingReturn(status)) return 'รอส่งเครื่องคืน'
+  return STATUS_LABEL[status as DomainJobStatus] || String(status)
+}
+
+function detectReturnReason(job: RepairJob): ReturnReason {
+  const direct = String(
+    (job as RepairJob & { returnReason?: unknown; return_reason?: unknown }).returnReason ??
+      (job as RepairJob & { return_reason?: unknown }).return_reason ??
+      '',
+  )
+    .trim()
+    .toUpperCase()
+  if (direct === 'NOT_APPROVED' || direct === 'REJECTED') return 'NOT_APPROVED'
+  if (direct === 'REPAIR_DONE' || direct === 'COMPLETED') return 'REPAIR_DONE'
+
+  const latestHistoryText = Array.isArray(job.history)
+    ? [...job.history]
+        .reverse()
+        .slice(0, 3)
+        .map((h) => `${h.note ?? ''} ${h.reason ?? ''}`)
+        .join(' ')
+    : ''
+  const combined = `${latestHistoryText} ${job.notes ?? ''}`
+  if (/ไม่อนุมัติ|ไม่ซ่อม|ปฏิเสธ/i.test(combined)) return 'NOT_APPROVED'
+  return 'REPAIR_DONE'
+}
+
 function cleanModel(model?: string): string {
   if (!model) return ''
   const trimmed = model.trim()
@@ -135,33 +167,6 @@ function formatBrandModel(job: { brand?: string; model?: string }): string {
 
 function normalizePhoneDigits(phone?: string): string {
   return (phone || '').replace(/\D/g, '')
-}
-
-function cleanSerialCode(raw: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed) return ''
-
-  if (/^https?:\/\//i.test(trimmed)) {
-    try {
-      const url = new URL(trimmed)
-      const paramSn =
-        url.searchParams.get('sn') ||
-        url.searchParams.get('serial') ||
-        url.searchParams.get('serialNo') ||
-        url.searchParams.get('s')
-      if (paramSn) return paramSn.trim().toUpperCase()
-      const lastSeg = url.pathname.split('/').filter(Boolean).pop()
-      if (lastSeg && lastSeg.length >= 5) return lastSeg.trim().toUpperCase()
-    } catch {
-      // fallback to regex
-    }
-  }
-
-  return trimmed
-    .replace(/^(s\/n|sn|serial\s*no\.?|serial)\s*[:#-]?\s*/i, '')
-    .replace(/[\r\n\t]+/g, ' ')
-    .trim()
-    .toUpperCase()
 }
 
 function getJobItems(job: RepairJob): NormalizedJobItem[] {
@@ -184,12 +189,12 @@ function getJobItems(job: RepairJob): NormalizedJobItem[] {
   return [
     {
       id: `${job.id}-item-0`,
-      machineType: job.applianceType || job.machineType || '—',
+      machineType: (job as RepairJob & { applianceType?: string }).applianceType || job.machineType || '—',
       brand: job.brand || '',
       model: job.model || '',
-      serialNo: job.serialNo,
+      serialNo: (job as RepairJob & { serialNo?: string }).serialNo,
       symptom: job.symptom || '—',
-      details: job.details,
+      details: (job as RepairJob & { details?: string }).details,
       diagnosis: job.diagnosis,
       resolution: job.resolution,
       result: job.result,
@@ -208,7 +213,7 @@ function getRepairApprovedAt(job: RepairJob): string | null {
       .find(
         (h) =>
           h.from === 'WAITING_APPROVAL' &&
-          (h.to === 'IN_PROGRESS' || h.to === 'WAITING_PARTS' || h.to === 'COMPLETED'),
+          (h.to === 'IN_PROGRESS' || h.to === 'WAITING_PARTS' || h.to === 'COMPLETED' || isPendingReturn(h.to)),
       )
     if (approvedEntry?.at) return approvedEntry.at
   }
@@ -230,9 +235,7 @@ function findWarrantyMatches(currentJob: RepairJob, allJobs: RepairJob[]): Warra
   const curName = currentJob.customerName.trim().toLowerCase()
   const curItems = getJobItems(currentJob)
   const curSerials = new Set(
-    curItems
-      .map((i) => (i.serialNo || '').trim().toLowerCase())
-      .filter((s) => s && s !== '-'),
+    curItems.map((i) => (i.serialNo || '').trim().toLowerCase()).filter((s) => s && s !== '-'),
   )
   const curBrands = new Set(curItems.map((i) => i.brand.trim().toLowerCase()).filter(Boolean))
   const refMs = new Date(currentJob.receivedAt).getTime() || Date.now()
@@ -275,13 +278,37 @@ function findWarrantyMatches(currentJob: RepairJob, allJobs: RepairJob[]): Warra
   return matches.sort((a, b) => a.daysAgo - b.daysAgo)
 }
 
-function getElapsedRepairInfo(job: RepairJob): { days: number; label: string; tone: 'normal' | 'warn' | 'danger' | 'done' } {
+function getElapsedRepairInfo(job: RepairJob): {
+  days: number
+  label: string
+  tone: 'normal' | 'warn' | 'danger' | 'done' | 'return'
+} {
+  if (isPendingReturn(job.status)) {
+    let sinceMs = Number.NaN
+    if (Array.isArray(job.history)) {
+      const entry = [...job.history].reverse().find((h) => isPendingReturn(h.to))
+      if (entry?.at) sinceMs = new Date(entry.at).getTime()
+    }
+    if (Number.isNaN(sinceMs)) {
+      const updated = (job as RepairJob & { updatedAt?: string }).updatedAt
+      sinceMs = new Date(updated || job.receivedAt).getTime()
+    }
+    const waitDays = Number.isNaN(sinceMs)
+      ? 0
+      : Math.max(0, Math.floor((Date.now() - sinceMs) / (1000 * 60 * 60 * 24)))
+    return {
+      days: waitDays,
+      label: waitDays === 0 ? 'รอส่งคืนวันนี้' : `รอส่งคืน ${waitDays} วัน`,
+      tone: waitDays >= 5 ? 'danger' : waitDays >= 3 ? 'warn' : 'return',
+    }
+  }
+
   const startMs = new Date(job.receivedAt).getTime()
   if (Number.isNaN(startMs)) return { days: 0, label: 'แจ้งวันนี้', tone: 'normal' }
 
-  const isClosed = job.status === 'COMPLETED' || job.status === 'CANCELLED'
+  const closed = job.status === 'COMPLETED' || job.status === 'CANCELLED'
   let endMs = Date.now()
-  if (isClosed) {
+  if (closed) {
     if (Array.isArray(job.history)) {
       const endEntry = [...job.history].reverse().find((h) => h.to === job.status)
       if (endEntry?.at) endMs = new Date(endEntry.at).getTime()
@@ -354,13 +381,7 @@ function parseThaiAddress(rawAddress?: string) {
     rawAddr = rawAddr.replace(distMatch[0], '').trim()
   }
 
-  return {
-    addressDetail: rawAddr.trim(),
-    province,
-    amphoe,
-    district,
-    zipcode,
-  }
+  return { addressDetail: rawAddr.trim(), province, amphoe, district, zipcode }
 }
 
 function fmtMoney(n: number): string {
@@ -450,6 +471,8 @@ function JobView({ job }: { job: RepairJob }) {
   const role = currentUser!.role
   const [cancelDialogOpen, setCancelDialogOpen] = React.useState(false)
   const [completeDialogOpen, setCompleteDialogOpen] = React.useState(false)
+  const [pendingReturnDialogOpen, setPendingReturnDialogOpen] = React.useState(false)
+  const [revertDialogOpen, setRevertDialogOpen] = React.useState(false)
   const [isClosing, setIsClosing] = React.useState(false)
   const [changingStatusTo, setChangingStatusTo] = React.useState<JobStatus | null>(null)
   const [revertingStatus, setRevertingStatus] = React.useState(false)
@@ -544,11 +567,29 @@ function JobView({ job }: { job: RepairJob }) {
     '• กรุณาอนุมัติใบเสนอราคา ก่อนดำเนินการเบิกอะไหล่และเข้าซ่อม\n• อะไหล่แท้รับประกัน 1 เดือน นับจากวันที่ส่งมอบงานซ่อม',
   )
 
-  const next = allowedNextStatuses(job.status, role)
+  const baseNext = allowedNextStatuses(job.status as DomainJobStatus)
+  const next: JobStatus[] = React.useMemo(() => {
+    const list = new Set<JobStatus>(baseNext)
+    if (
+      job.status === 'IN_PROGRESS' ||
+      job.status === 'WAITING_PARTS' ||
+      job.status === 'WAITING_APPROVAL' ||
+      job.status === 'SCHEDULED'
+    ) {
+      list.add('PENDING_RETURN')
+    }
+    if (isPendingReturn(job.status)) {
+      list.add('COMPLETED')
+      list.add('CANCELLED')
+    }
+    return Array.from(list)
+  }, [baseNext, job.status])
+
   const canWork = role === 'ADMIN' || (role === 'TECH' && job.technicianId === currentUser!.id)
   const canEditCustomer = role === 'ADMIN' || role === 'FRONT'
   const closed = job.status === 'COMPLETED' || job.status === 'CANCELLED'
-  const brandLabel = job.brand?.trim() || 'ผู้ผลิต'
+  const inPendingReturn = isPendingReturn(job.status)
+  const returnReason = React.useMemo(() => (inPendingReturn ? detectReturnReason(job) : null), [inPendingReturn, job])
   const jobItems = React.useMemo(() => getJobItems(job), [job])
   const symptomAnalyses = React.useMemo(
     () => analyzeSymptoms(jobItems.flatMap((it) => [it.symptom, it.details])),
@@ -558,7 +599,8 @@ function JobView({ job }: { job: RepairJob }) {
   const warrantyMatches = React.useMemo(() => findWarrantyMatches(job, jobs), [job, jobs])
   const repairApprovedAt = React.useMemo(() => getRepairApprovedAt(job), [job])
   const isUnscheduledAssign =
-    (job.status === 'WAITING_ASSIGN' || job.status === 'ASSIGNED') && !job.appointmentAt
+    (job.status === 'WAITING_ASSIGN' || job.status === 'ASSIGNED') &&
+    !(job as RepairJob & { appointmentAt?: string }).appointmentAt
 
   const previousStatus = React.useMemo<JobStatus | null>(() => {
     if (!Array.isArray(job.history) || job.history.length === 0) return null
@@ -579,14 +621,17 @@ function JobView({ job }: { job: RepairJob }) {
     return null
   }, [job.history, job.status])
 
-  const canRevertStatus = Boolean(previousStatus) && (canWork || role === 'FRONT')
+  const canRevertStatus =
+    Boolean(previousStatus) &&
+    (inPendingReturn ? canRevertFromPendingReturn(role) : canWork || role === 'FRONT')
 
   const primaryNextStatus = React.useMemo<JobStatus | null>(() => {
     if (next.length === 0) return null
+    if (inPendingReturn) return 'COMPLETED'
     if (job.status === 'WAITING_APPROVAL' && next.includes('IN_PROGRESS')) return 'IN_PROGRESS'
     const nonCancel = next.filter((s) => s !== 'CANCELLED')
     return nonCancel[0] ?? next[0]
-  }, [next, job.status])
+  }, [next, job.status, inPendingReturn])
 
   const secondaryNextStatuses = React.useMemo<JobStatus[]>(() => {
     if (!primaryNextStatus) return []
@@ -607,7 +652,7 @@ function JobView({ job }: { job: RepairJob }) {
     if (job.status === 'WAITING_APPROVAL' && primaryNextStatus === 'IN_PROGRESS') {
       return 'ลูกค้าอนุมัติ → เริ่มซ่อม'
     }
-    return STATUS_LABEL[primaryNextStatus]
+    return getStatusLabel(primaryNextStatus)
   }, [job.status, primaryNextStatus])
 
   const hasAnyItemNotes = jobItems.some((it) =>
@@ -632,21 +677,36 @@ function JobView({ job }: { job: RepairJob }) {
     }
   }
 
-  const handleRevertStatus = async () => {
+  const handleRevertClick = () => {
     setOpenMenu(null)
     if (!previousStatus || changingStatusTo || isClosing || revertingStatus) return
+    if (inPendingReturn) {
+      if (!canRevertFromPendingReturn(role)) {
+        toast.error('เฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้นที่ย้อนสถานะจากรอส่งเครื่องคืนได้')
+        return
+      }
+      setRevertDialogOpen(true)
+      return
+    }
+    void handleRevertStatus('ย้อนสถานะกลับจากหน้าใบงาน')
+  }
+
+  const handleRevertStatus = async (reasonNote: string, targetStatus?: JobStatus) => {
+    const dest = targetStatus || previousStatus
+    if (!dest || changingStatusTo || isClosing || revertingStatus) return
     setRevertingStatus(true)
     try {
       const res = await changeStatus(
         job.id,
-        previousStatus,
-        `↩️ ย้อนสถานะกลับจาก “${STATUS_LABEL[job.status]}” เป็น “${STATUS_LABEL[previousStatus]}”`,
+        dest as DomainJobStatus,
+        `↩️ ย้อนสถานะกลับจาก “${getStatusLabel(job.status)}” เป็น “${getStatusLabel(dest)}” (${reasonNote})`,
       )
       if (!res.ok) {
         toast.error(res.error)
         return
       }
-      toast.success(`ย้อนสถานะกลับเป็น “${STATUS_LABEL[previousStatus]}” แล้ว`)
+      toast.success(`ย้อนสถานะกลับเป็น “${getStatusLabel(dest)}” แล้ว`)
+      setRevertDialogOpen(false)
     } finally {
       setRevertingStatus(false)
     }
@@ -661,8 +721,18 @@ function JobView({ job }: { job: RepairJob }) {
       return
     }
 
+    if (targetStatus === 'PENDING_RETURN') {
+      if (!canEnterPendingReturn(job)) {
+        toast.error('ต้องบันทึกผลซ่อมสำเร็จ หรือระบุว่าลูกค้าไม่อนุมัติซ่อมก่อนเข้า “รอส่งเครื่องคืน”')
+        repairNotesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        return
+      }
+      setPendingReturnDialogOpen(true)
+      return
+    }
+
     if (targetStatus === 'COMPLETED') {
-      if (missingRepairNotes) {
+      if (missingRepairNotes && !inPendingReturn) {
         toast.error('กรุณากรอกผลการตรวจสอบ วิธีแก้ไข หรือผลการซ่อม และกด "บันทึกผล" ก่อนปิดงาน')
         repairNotesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
         return
@@ -683,15 +753,15 @@ function JobView({ job }: { job: RepairJob }) {
         } as Record<string, unknown>)
       }
 
-      const res = await changeStatus(job.id, targetStatus)
+      const res = await changeStatus(job.id, targetStatus as DomainJobStatus)
       if (!res.ok) {
         toast.error(res.error)
         return
       }
       toast.success(
         approvesRepair
-          ? `บันทึกว่าลูกค้าอนุมัติซ่อมแล้ว และเปลี่ยนสถานะเป็น “${STATUS_LABEL[targetStatus]}”`
-          : `เปลี่ยนสถานะเป็น “${STATUS_LABEL[targetStatus]}” แล้ว`,
+          ? `บันทึกว่าลูกค้าอนุมัติซ่อมแล้ว และเปลี่ยนสถานะเป็น “${getStatusLabel(targetStatus)}”`
+          : `เปลี่ยนสถานะเป็น “${getStatusLabel(targetStatus)}” แล้ว`,
       )
     } finally {
       setChangingStatusTo(null)
@@ -699,7 +769,7 @@ function JobView({ job }: { job: RepairJob }) {
   }
 
   const buildJobPartQuoteLines = React.useCallback((): QuoteLineItem[] => {
-    return job.parts
+    return (job.parts || [])
       .filter((p) => p.qty > 0)
       .map((p, idx) => {
         const inv = inventory.find((x) => x.id === p.partId)
@@ -780,7 +850,10 @@ function JobView({ job }: { job: RepairJob }) {
     toast.success(`เพิ่ม "${inv.name}" ลงในใบเสนอราคาแล้ว`)
   }
 
-  const quoteSubtotal = quoteLines.reduce((sum, l) => sum + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0), 0)
+  const quoteSubtotal = quoteLines.reduce(
+    (sum, l) => sum + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0),
+    0,
+  )
   const quoteVatAmount = quoteVat ? quoteSubtotal * 0.07 : 0
   const quoteGrandTotal = quoteSubtotal + quoteVatAmount
 
@@ -793,7 +866,7 @@ function JobView({ job }: { job: RepairJob }) {
             from: null,
             to: job.status,
             at: job.receivedAt,
-            by: job.receivedBy,
+            by: (job as RepairJob & { receivedBy?: string }).receivedBy,
             note: 'รับแจ้งงานซ่อมเข้าระบบ',
           },
         ]
@@ -817,7 +890,8 @@ function JobView({ job }: { job: RepairJob }) {
         ? window.location.origin
         : 'https://soundstar-service-01.netlify.app'
     const jobUrl = `${origin}/jobs/${job.id}`
-    const apptText = job.appointmentAt ? fmtDateTime(job.appointmentAt) : 'ยังไม่ระบุนัด'
+    const appt = (job as RepairJob & { appointmentAt?: string }).appointmentAt
+    const apptText = appt ? fmtDateTime(appt) : 'ยังไม่ระบุนัด'
 
     const itemsLines = jobItems.flatMap((it, idx) => {
       const bm = formatBrandModel(it)
@@ -842,16 +916,16 @@ function JobView({ job }: { job: RepairJob }) {
     const message = [
       `🚨🚨 แจ้งงานซ่อม · Hatyai Soundstar${jobItems.length > 1 ? ` (${jobItems.length} เครื่อง)` : ''} 🚨🚨`,
       `┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈`,
-      `เลขที่ใบงาน: ${job.jobNo} (${STATUS_LABEL[job.status]} · ${elapsedInfo.label})`,
+      `เลขที่ใบงาน: ${job.jobNo} (${getStatusLabel(job.status)} · ${elapsedInfo.label})`,
       ...warrantyAlertLine,
-      `ความเร่งด่วน: ${URGENCY_LABEL[job.urgency]} | นัดหมาย: ${apptText}`,
+      `ความเร่งด่วน: ${URGENCY_LABEL[job.urgency || 'MEDIUM']} | นัดหมาย: ${apptText}`,
       `┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈`,
-      `👤 ลูกค้า: ${job.customerName}${job.contactName ? ` (ติดต่อ: ${job.contactName})` : ''}`,
+      `👤 ลูกค้า: ${job.customerName}${(job as RepairJob & { contactName?: string }).contactName ? ` (ติดต่อ: ${(job as RepairJob & { contactName?: string }).contactName})` : ''}`,
       `📞 โทร: ${job.phone}`,
-      `📍 ที่อยู่: ${job.address}`,
+      `📍 ที่อยู่: ${(job as RepairJob & { address?: string }).address || '-'}`,
       `┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈`,
       ...itemsLines,
-      ...(job.note ? [`┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈`, `📝 หมายเหตุ: ${job.note}`] : []),
+      ...(job.notes ? [`┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈`, `📝 หมายเหตุ: ${job.notes}`] : []),
       ``,
       `🔗 ดูรายละเอียด/อัปเดตงาน: ${jobUrl}`,
     ].join('\n')
@@ -867,7 +941,9 @@ function JobView({ job }: { job: RepairJob }) {
   }
 
   const handleReturnPart = async (partId: string, qty: number, partName: string, idx: number) => {
-    const confirmed = window.confirm(`ยืนยันคืนอะไหล่ "${partName}" จำนวน ${qty} ชิ้น กลับเข้าสต๊อกสำหรับใบงาน ${job.jobNo}?`)
+    const confirmed = window.confirm(
+      `ยืนยันคืนอะไหล่ "${partName}" จำนวน ${qty} ชิ้น กลับเข้าสต๊อกสำหรับใบงาน ${job.jobNo}?`,
+    )
     if (!confirmed) return
     setReturningPartIdx(idx)
     try {
@@ -885,629 +961,58 @@ function JobView({ job }: { job: RepairJob }) {
     }
   }
 
+  const apptAt = (job as RepairJob & { appointmentAt?: string }).appointmentAt
+  const contactName = (job as RepairJob & { contactName?: string }).contactName
+  const addressText = (job as RepairJob & { address?: string }).address || ''
+  const receivedBy = (job as RepairJob & { receivedBy?: string }).receivedBy || ''
+  const noteText = (job as RepairJob & { note?: string }).note ?? job.notes ?? ''
+  const photosCount = (job as RepairJob & { photos?: number }).photos || 0
+
   return (
     <div className="mx-auto max-w-4xl print:m-0 print:max-w-none print:w-full print:p-0">
-      <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&display=swap');
-
-        .print-sheet {
-          --p-fs: 12px;
-          --p-gap: 8px;
-          --p-pad: 9px;
-          --p-cell-y: 6px;
-          --p-line-pt: 16px;
-          --p-sig-gap: 28px;
-          --p-logo-h: 54px;
-          --p-lh: 1.32;
-          font-family: 'Sarabun', 'TH Sarabun New', sans-serif !important;
-          font-size: var(--p-fs) !important;
-          line-height: var(--p-lh) !important;
-          color: #000000 !important;
-          background: #ffffff !important;
-          width: 100% !important;
-          box-sizing: border-box !important;
-        }
-        .print-sheet *, .print-sheet *::before, .print-sheet *::after {
-          box-sizing: border-box;
-        }
-        .print-sheet.print-measuring {
-          display: block !important;
-          position: fixed !important;
-          left: -10000px !important;
-          top: 0 !important;
-          width: 190mm !important;
-          max-width: 190mm !important;
-          visibility: hidden !important;
-          pointer-events: none !important;
-          background: #ffffff !important;
-          color: #000000 !important;
-          z-index: -1 !important;
-        }
-        .ps-header {
-          display: flex;
-          align-items: flex-start;
-          justify-content: space-between;
-          gap: 1em;
-          border-bottom: 2px solid #000;
-          padding-bottom: calc(var(--p-pad) * 0.75);
-        }
-        .ps-logo {
-          height: var(--p-logo-h);
-          width: auto;
-          object-fit: contain;
-        }
-        .ps-company-name { font-size: 1.58em; font-weight: 700; line-height: 1.18; margin: 0; }
-        .ps-company-en { font-size: 0.92em; font-weight: 600; color: #374151; margin: 0; }
-        .ps-small { font-size: 0.92em; line-height: 1.25; margin: 0; }
-        .ps-xs { font-size: 0.83em; margin: 0; }
-        .ps-doc-badge {
-          display: inline-block;
-          border: 2px solid #000;
-          padding: calc(var(--p-pad) * 0.45) 0.9em;
-          text-align: center;
-        }
-        .ps-doc-badge-gray { background: #f3f4f6; }
-        .ps-doc-title { font-size: 1.33em; font-weight: 700; line-height: 1.2; margin: 0; }
-        .ps-jobno { font-size: 1.25em; font-weight: 700; margin: calc(var(--p-gap) * 0.65) 0 0; }
-        .ps-qtno { font-size: 1.17em; font-weight: 700; margin: calc(var(--p-gap) * 0.65) 0 0; }
-        .ps-meta {
-          margin-top: var(--p-gap);
-          display: grid;
-          grid-template-columns: repeat(3, minmax(0, 1fr));
-          gap: 0.5em;
-          border: 1px solid #000;
-          background: #f3f4f6;
-          padding: calc(var(--p-pad) * 0.65) 0.7em;
-          font-size: 1em;
-        }
-        .ps-warranty-alert {
-          margin-top: var(--p-gap);
-          border: 2px solid #000;
-          background: #f3f4f6;
-          padding: calc(var(--p-pad) * 0.5) 0.7em;
-          font-size: 0.96em;
-        }
-        .ps-box {
-          margin-top: var(--p-gap);
-          border: 1px solid #000;
-          padding: var(--p-pad);
-          break-inside: avoid;
-          page-break-inside: avoid;
-        }
-        .ps-box-title {
-          border-bottom: 1px solid #000;
-          padding-bottom: calc(var(--p-pad) * 0.4);
-          font-size: 1.08em;
-          font-weight: 700;
-          margin: 0;
-        }
-        .ps-box-head-flex {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 0.5em;
-          border-bottom: 1px solid #000;
-          padding-bottom: calc(var(--p-pad) * 0.4);
-        }
-        .ps-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: calc(var(--p-gap) * 0.45) 1em; }
-        .ps-highlight-val { font-size: 1.17em; font-weight: 700; }
-        .ps-items-wrap { margin-top: calc(var(--p-gap) * 0.7); }
-        .ps-item-sep {
-          margin-top: calc(var(--p-gap) * 0.65);
-          padding-top: calc(var(--p-gap) * 0.65);
-          border-top: 1px dashed #9ca3af;
-        }
-        .ps-note-sep {
-          margin-top: calc(var(--p-gap) * 0.6);
-          padding-top: calc(var(--p-gap) * 0.5);
-          border-top: 1px solid #d1d5db;
-          font-size: 0.92em;
-        }
-        .ps-dotted {
-          margin-top: calc(var(--p-gap) * 0.3);
-          border-bottom: 1px dotted #000;
-          padding-top: var(--p-line-pt);
-        }
-        .ps-gap-top { margin-top: var(--p-gap); }
-        .ps-table {
-          width: 100%;
-          border-collapse: collapse;
-          border: 1px solid #000;
-          font-size: 0.92em;
-        }
-        .ps-table-quote { font-size: 1em; }
-        .ps-table th, .ps-table td {
-          border: 1px solid #000;
-          padding: var(--p-cell-y) 0.5em;
-          vertical-align: top;
-          overflow-wrap: anywhere;
-        }
-        .ps-table thead tr { background: #f3f4f6; }
-        .ps-table tr { break-inside: avoid; page-break-inside: avoid; }
-        .ps-blank-row td {
-          padding-top: calc(var(--p-cell-y) * 1.15);
-          padding-bottom: calc(var(--p-cell-y) * 1.15);
-        }
-        .ps-total-row { background: #f9fafb; font-weight: 700; }
-        .ps-total-quote { background: #f3f4f6; font-size: 1.08em; font-weight: 700; }
-        .ps-summary {
-          margin-top: var(--p-gap);
-          border-top: 1px solid #000;
-          padding-top: calc(var(--p-pad) * 0.65);
-          font-size: 0.96em;
-        }
-        .ps-terms {
-          margin-top: var(--p-gap);
-          border: 1px solid #000;
-          background: #f9fafb;
-          padding: calc(var(--p-pad) * 0.65) 0.75em;
-          font-size: 0.92em;
-          line-height: 1.28;
-          break-inside: avoid;
-          page-break-inside: avoid;
-        }
-        .ps-sig-grid-3 {
-          margin-top: var(--p-gap);
-          display: grid;
-          grid-template-columns: repeat(3, minmax(0, 1fr));
-          gap: 1em;
-          border: 1px solid #000;
-          padding: var(--p-pad);
-          text-align: center;
-          font-size: 0.96em;
-          break-inside: avoid;
-          page-break-inside: avoid;
-        }
-        .ps-sig-grid-2 {
-          margin-top: var(--p-gap);
-          display: grid;
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          gap: 1.5em;
-          border: 1px solid #000;
-          padding: var(--p-pad);
-          text-align: center;
-          font-size: 1em;
-          break-inside: avoid;
-          page-break-inside: avoid;
-        }
-        .ps-sig-line {
-          margin: var(--p-sig-gap) auto 0;
-          width: 80%;
-          border-bottom: 1px solid #000;
-        }
-        .ps-sig-line-quote {
-          margin: calc(var(--p-sig-gap) * 1.2) auto 0;
-          width: 75%;
-          border-bottom: 1px solid #000;
-        }
-        .ps-sig-name {
-          margin: calc(var(--p-gap) * 0.4) 0 0;
-          white-space: nowrap;
-          overflow: visible;
-        }
-        .ps-sig-date {
-          margin: calc(var(--p-gap) * 0.2) 0 0;
-          font-size: 0.88em;
-        }
-
-        @media print {
-          @page {
-            size: A4 portrait;
-            margin: 7mm 8mm !important;
-          }
-          html, body {
-            margin: 0 !important;
-            padding: 0 !important;
-            height: auto !important;
-            min-height: 0 !important;
-            overflow: visible !important;
-            background: white !important;
-            color: black !important;
-            font-family: 'Sarabun', 'TH Sarabun New', sans-serif !important;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-          }
-          aside, nav, header, button, select, iframe, [class*="netlify"], [role="dialog"], [data-radix-portal], [data-sonner-toaster], .no-print {
-            display: none !important;
-          }
-          main, [class*="sidebar"] {
-            padding: 0 !important;
-            margin: 0 !important;
-            min-height: 0 !important;
-            background: white !important;
-          }
-          .print-sheet {
-            break-inside: avoid !important;
-            page-break-inside: avoid !important;
-          }
-        }
-      `}</style>
-
-      {/* ==================== ฟอร์มพิมพ์ 1: ใบช่างออกหน้างาน (FIELD) ==================== */}
-      {printMode === 'FIELD' && (
-        <div ref={printSheetRef} className="print-sheet hidden print:block">
-          <div className="ps-header">
-            <div className="flex items-start gap-3">
-              <img
-                src="/logo.png"
-                alt="โลโก้บริษัท หาดใหญ่ซาวด์สตาร์ จำกัด"
-                className="ps-logo"
-                onError={(e) => {
-                  e.currentTarget.style.display = 'none'
-                }}
-              />
-              <div>
-                <h1 className="ps-company-name">{company.nameTh}</h1>
-                <p className="ps-company-en">{company.nameEn}</p>
-                <p className="ps-small">{company.address}</p>
-                <p className="ps-small font-semibold">โทร. {company.phones}</p>
-              </div>
-            </div>
-            <div className="shrink-0 text-right">
-              <div className="ps-doc-badge">
-                <p className="ps-doc-title">ใบปฏิบัติงานซ่อมหน้างาน</p>
-                <p className="ps-xs uppercase tracking-wider">FIELD SERVICE JOB SHEET</p>
-              </div>
-              <p className="ps-jobno">
-                เลขที่ใบงาน: <span className="underline">{job.jobNo}</span>
-              </p>
-              <p className="ps-small">
-                ความเร่งด่วน: <span className="font-bold">{URGENCY_LABEL[job.urgency]}</span>
-              </p>
-            </div>
-          </div>
-
-          <div className="ps-meta">
-            <div>
-              <span className="font-semibold">วันที่รับแจ้ง:</span> {fmtDateTime(job.receivedAt)} ({elapsedInfo.label})
-            </div>
-            <div>
-              <span className="font-semibold">วันที่นัดหมาย:</span>{' '}
-              <span className="font-bold">{job.appointmentAt ? fmtDateTime(job.appointmentAt) : 'ตามสะดวก / นัดเพิ่ม'}</span>
-            </div>
-            <div>
-              <span className="font-semibold">ช่างผู้รับผิดชอบ:</span>{' '}
-              <span className="font-bold">{job.technicianId ? profileName(job.technicianId) : '........................'}</span>
-            </div>
-          </div>
-
-          {warrantyMatches.length > 0 && (
-            <div className="ps-warranty-alert">
-              <span className="font-bold">⚠️ แจ้งเตือนงานในประกันอะไหล่ 30 วัน:</span> ลูกค้ารายนี้เคยซ่อมเสร็จในใบงาน{' '}
-              <span className="font-bold underline">{warrantyMatches[0].job.jobNo}</span> เมื่อ{' '}
-              {fmtDateTime(warrantyMatches[0].completedAt)} (เหลือประกันอีก {warrantyMatches[0].remainingDays} วัน)
-            </div>
-          )}
-
-          <div className="ps-box">
-            <h2 className="ps-box-title">1. ข้อมูลลูกค้าและสถานที่ปฏิบัติงาน</h2>
-            <div className="ps-grid-2 ps-items-wrap">
-              <p>
-                <span className="font-semibold">ชื่อลูกค้า:</span>{' '}
-                <span className="ps-highlight-val">{job.customerName}</span>
-              </p>
-              <p>
-                <span className="font-semibold">เบอร์โทรศัพท์:</span>{' '}
-                <span className="ps-highlight-val">{job.phone}</span>
-                {job.contactName ? <span className="ml-2">(ติดต่อ: {job.contactName})</span> : null}
-              </p>
-              <p className="col-span-2" style={{ overflowWrap: 'anywhere' }}>
-                <span className="font-semibold">ที่อยู่ / สถานที่ติดตั้ง:</span> {job.address}
-              </p>
-            </div>
-          </div>
-
-          <div className="ps-box">
-            <h2 className="ps-box-title">
-              2. ข้อมูลเครื่องซ่อมและอาการเสีย ({jobItems.length} เครื่อง)
-            </h2>
-            <div className="ps-items-wrap">
-              {jobItems.map((it, idx) => (
-                <div key={it.id} className={cn(idx > 0 && 'ps-item-sep')}>
-                  <p>
-                    {jobItems.length > 1 && <span className="font-bold">เครื่องที่ {idx + 1}: </span>}
-                    <span className="font-semibold">ประเภท:</span> <span className="font-bold">{it.machineType}</span> ·{' '}
-                    <span className="font-semibold">ยี่ห้อ/รุ่น:</span> <span className="font-bold">{formatBrandModel(it)}</span>
-                    {it.serialNo && it.serialNo !== '-' ? <span className="ml-2">· S/N: {it.serialNo}</span> : null}
-                  </p>
-                  <p style={{ overflowWrap: 'anywhere' }}>
-                    <span className="font-semibold">อาการเสียที่แจ้ง:</span>{' '}
-                    <span className="font-bold underline">{it.symptom}</span>
-                    {it.details ? <span className="ps-small ml-2">({it.details})</span> : null}
-                  </p>
-                </div>
-              ))}
-              {job.note && (
-                <p className="ps-note-sep" style={{ overflowWrap: 'anywhere' }}>
-                  <span className="font-semibold">หมายเหตุใบงาน:</span> {job.note}
-                </p>
-              )}
-            </div>
-          </div>
-
-          <div className="ps-box">
-            <div className="ps-box-head-flex">
-              <h2 className="ps-box-title" style={{ borderBottom: 'none', paddingBottom: 0 }}>
-                3. บันทึกการตรวจเช็กและการปฏิบัติงานของช่าง (สำหรับช่างกรอกหน้างาน)
-              </h2>
-              <div className="ps-small shrink-0 font-semibold">
-                เวลาเข้า: _____:_____ น. &nbsp;|&nbsp; เวลาเสร็จ: _____:_____ น.
-              </div>
-            </div>
-
-            <div className="ps-gap-top">
-              <div>
-                <p className="font-semibold">สาเหตุ / อาการเสียที่ตรวจพบจริง:</p>
-                <div className="ps-dotted" />
-                <div className="ps-dotted" />
-              </div>
-              <div className="ps-gap-top">
-                <p className="font-semibold">รายละเอียดการซ่อม / การแก้ไข:</p>
-                <div className="ps-dotted" />
-                <div className="ps-dotted" />
-              </div>
-            </div>
-
-            <div className="ps-gap-top">
-              <p className="font-bold" style={{ marginBottom: '0.3em' }}>รายการอะไหล่ที่เปลี่ยน / ค่าบริการหน้างาน:</p>
-              <table className="ps-table">
-                <thead>
-                  <tr>
-                    <th className="text-center" style={{ width: '7%' }}>ลำดับ</th>
-                    <th className="text-left">รายการอะไหล่ / รายละเอียดค่าบริการ</th>
-                    <th className="text-center" style={{ width: '11%' }}>จำนวน</th>
-                    <th className="text-right" style={{ width: '15%' }}>ราคา/หน่วย</th>
-                    <th className="text-right" style={{ width: '15%' }}>จำนวนเงิน</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[1, 2, 3, 4, 5].map((row) => (
-                    <tr key={row} className="ps-blank-row">
-                      <td className="text-center">{row}</td>
-                      <td />
-                      <td className="text-center" />
-                      <td className="text-right" />
-                      <td className="text-right" />
-                    </tr>
-                  ))}
-                  <tr className="ps-total-row">
-                    <td colSpan={4} className="text-right">
-                      รวมค่าใช้จ่ายทั้งสิ้น (บาท)
-                    </td>
-                    <td className="text-right" />
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div className="ps-summary">
-              <p className="font-bold" style={{ marginBottom: '0.3em' }}>สรุปผลการปฏิบัติงาน:</p>
-              <div className="ps-grid-2">
-                <div>☐ ซ่อมสำเร็จ / ทดสอบเครื่องใช้งานได้ปกติ</div>
-                <div>☐ รออะไหล่ / นัดเข้าดำเนินการซ่อมซ้ำ</div>
-                <div>☐ ยกเครื่องกลับซ่อมที่ศูนย์บริการ</div>
-                <div>☐ ลูกค้าไม่ประสงค์ซ่อม / ยกเลิกซ่อม</div>
-              </div>
-            </div>
-          </div>
-
-          <div className="ps-terms">
-            <p>
-              <span className="font-bold">เงื่อนไขการรับประกัน:</span> อะไหล่แท้จาก{' '}
-              <span className="font-bold underline">ศูนย์ {brandLabel}</span> รับประกัน 1 เดือน นับจากวันที่ส่งมอบงานซ่อม
-              (เฉพาะอะไหล่รายการเดิมและอาการเสียเดิมเท่านั้น ไม่ครอบคลุมความเสียหายจากภัยธรรมชาติ ไฟตก/ไฟเกิน หรือการใช้งานผิดประเภท)
-            </p>
-          </div>
-
-          <div className="ps-sig-grid-3">
-            <div>
-              <p className="font-semibold">ผู้รับบริการ / ลูกค้า</p>
-              <div className="ps-sig-line" />
-              <p className="ps-sig-name">( ............................ )</p>
-              <p className="ps-sig-date">วันที่ ...... / ...... / ..........</p>
-            </div>
-            <div>
-              <p className="font-semibold">ช่างผู้เข้าปฏิบัติงาน</p>
-              <div className="ps-sig-line" />
-              <p className="ps-sig-name">
-                ( {job.technicianId ? profileName(job.technicianId) : '............................'} )
-              </p>
-              <p className="ps-sig-date">วันที่ ...... / ...... / ..........</p>
-            </div>
-            <div>
-              <p className="font-semibold">ผู้รับแจ้งงาน / เจ้าหน้าที่</p>
-              <div className="ps-sig-line" />
-              <p className="ps-sig-name">( {profileName(job.receivedBy)} )</p>
-              <p className="ps-sig-date">วันที่ ...... / ...... / ..........</p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ==================== ฟอร์มพิมพ์ 2: ใบเสนอราคาประเมินค่าซ่อม (QUOTE) ==================== */}
-      {printMode === 'QUOTE' && (
-        <div ref={printSheetRef} className="print-sheet hidden print:block">
-          <div className="ps-header">
-            <div className="flex items-start gap-3">
-              <img
-                src="/logo.png"
-                alt="โลโก้บริษัท หาดใหญ่ซาวด์สตาร์ จำกัด"
-                className="ps-logo"
-                onError={(e) => {
-                  e.currentTarget.style.display = 'none'
-                }}
-              />
-              <div>
-                <h1 className="ps-company-name">{company.nameTh}</h1>
-                <p className="ps-company-en">{company.nameEn}</p>
-                <p className="ps-small">{company.address}</p>
-                <p className="ps-small font-semibold">
-                  โทร. {company.phones}
-                  {company.taxId ? ` · เลขประจำตัวผู้เสียภาษี ${company.taxId}` : ''}
-                </p>
-              </div>
-            </div>
-            <div className="shrink-0 text-right">
-              <div className="ps-doc-badge ps-doc-badge-gray">
-                <p className="ps-doc-title">ใบเสนอราคา / ประเมินค่าซ่อม</p>
-                <p className="ps-xs uppercase tracking-wider">REPAIR QUOTATION</p>
-              </div>
-              <p className="ps-qtno">
-                เลขที่อ้างอิง: <span className="underline">QT-{job.jobNo}</span>
-              </p>
-              <p className="ps-small">
-                วันที่เสนอราคา: {new Date().toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' })}
-              </p>
-              <p className="ps-small">ยืนราคาภายใน: {quoteValidDays} วัน</p>
-            </div>
-          </div>
-
-          <div className="ps-box ps-grid-2">
-            <div>
-              <p className="ps-box-title" style={{ fontSize: '1em', marginBottom: '0.3em' }}>ข้อมูลลูกค้า / ผู้ว่าจ้าง</p>
-              <p><span className="font-semibold">ชื่อลูกค้า:</span> <span className="font-bold">{job.customerName}</span></p>
-              <p><span className="font-semibold">โทรศัพท์:</span> {job.phone} {job.contactName ? `(ติดต่อ: ${job.contactName})` : ''}</p>
-              <p style={{ overflowWrap: 'anywhere' }}><span className="font-semibold">ที่อยู่:</span> {job.address}</p>
-            </div>
-            <div>
-              <p className="ps-box-title" style={{ fontSize: '1em', marginBottom: '0.3em' }}>ข้อมูลเครื่องซ่อมที่ประเมิน ({jobItems.length} เครื่อง)</p>
-              {jobItems.map((it, idx) => (
-                <p key={it.id} style={{ overflowWrap: 'anywhere' }}>
-                  {jobItems.length > 1 ? `${idx + 1}. ` : ''}
-                  <span className="font-semibold">{it.machineType}</span> {formatBrandModel(it)}
-                  {it.serialNo && it.serialNo !== '-' ? ` (S/N: ${it.serialNo})` : ''} — อาการ: {it.symptom}
-                </p>
-              ))}
-            </div>
-          </div>
-
-          <div className="ps-gap-top">
-            <table className="ps-table ps-table-quote">
-              <thead>
-                <tr>
-                  <th className="text-center" style={{ width: '7%' }}>ลำดับ</th>
-                  <th className="text-left">รายการอะไหล่ / รายละเอียดค่าบริการซ่อม</th>
-                  <th className="text-center" style={{ width: '10%' }}>จำนวน</th>
-                  <th className="text-center" style={{ width: '10%' }}>หน่วย</th>
-                  <th className="text-right" style={{ width: '15%' }}>ราคา/หน่วย</th>
-                  <th className="text-right" style={{ width: '17%' }}>จำนวนเงิน (บาท)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {quoteLines.map((line, idx) => {
-                  const amount = (Number(line.qty) || 0) * (Number(line.unitPrice) || 0)
-                  return (
-                    <tr key={line.id}>
-                      <td className="text-center">{idx + 1}</td>
-                      <td>{line.description || '—'}</td>
-                      <td className="text-center">{line.qty}</td>
-                      <td className="text-center">{line.unit}</td>
-                      <td className="text-right">{fmtMoney(Number(line.unitPrice) || 0)}</td>
-                      <td className="text-right font-semibold">{fmtMoney(amount)}</td>
-                    </tr>
-                  )
-                })}
-                {quoteVat ? (
-                  <>
-                    <tr>
-                      <td colSpan={5} className="text-right font-semibold">
-                        รวมเป็นเงินก่อนภาษีมูลค่าเพิ่ม
-                      </td>
-                      <td className="text-right">{fmtMoney(quoteSubtotal)}</td>
-                    </tr>
-                    <tr>
-                      <td colSpan={5} className="text-right font-semibold">
-                        ภาษีมูลค่าเพิ่ม (VAT 7%)
-                      </td>
-                      <td className="text-right">{fmtMoney(quoteVatAmount)}</td>
-                    </tr>
-                  </>
-                ) : null}
-                <tr className="ps-total-quote">
-                  <td colSpan={5} className="text-right">
-                    จำนวนเงินรวมทั้งสิ้น (บาท)
-                  </td>
-                  <td className="text-right underline">{fmtMoney(quoteGrandTotal)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          {quoteNote.trim() && (
-            <div className="ps-terms" style={{ whiteSpace: 'pre-line' }}>
-              <p className="font-bold" style={{ marginBottom: '0.2em' }}>หมายเหตุและเงื่อนไขการเสนอราคา:</p>
-              <p>{quoteNote}</p>
-            </div>
-          )}
-
-          <div className="ps-sig-grid-2">
-            <div>
-              <p className="font-bold">อนุมัติสั่งซ่อมตามรายการข้างต้น (ลูกค้า / ผู้มีอำนาจลงนาม)</p>
-              <div className="ps-sig-line-quote" />
-              <p className="ps-sig-name">( .................................................. )</p>
-              <p className="ps-sig-date">วันที่อนุมัติ ........ / ........ / ............</p>
-            </div>
-            <div>
-              <p className="font-bold">ผู้เสนอราคา ({company.nameTh})</p>
-              <div className="ps-sig-line-quote" />
-              <p className="ps-sig-name">( {profileName(currentUser?.id || job.receivedBy)} )</p>
-              <p className="ps-sig-date">
-                วันที่ {new Date().toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' })}
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* ==================== หน้าจอปกติบนเว็บ (ซ่อนตอนพิมพ์) ==================== */}
       <div className="print:hidden">
         <div className="no-print mb-4 flex items-center justify-between gap-2">
-          <Link to="/jobs" className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground">
+          <Link
+            to="/jobs"
+            className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
+          >
             <ArrowLeft className="size-4" /> กลับไปรายการงานซ่อม
           </Link>
         </div>
 
         {warrantyMatches.length > 0 && (
-          <div className="mb-4 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3.5 text-amber-950 shadow-xs dark:border-amber-600/80 dark:bg-amber-950/50 dark:text-amber-100">
+          <div className="mb-4 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3.5 text-amber-950 shadow-xs">
             <div className="flex items-start gap-3">
               <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-xl bg-amber-500 text-white">
                 <ShieldCheck className="size-5" aria-hidden />
               </span>
               <div className="min-w-0 flex-1 text-xs">
-                <p className="text-sm font-bold text-amber-900 dark:text-amber-200">
+                <p className="text-sm font-bold text-amber-900">
                   แจ้งเตือน: ลูกค้ารายนี้อยู่ในระยะรับประกันอะไหล่ 1 เดือน (30 วัน)
                 </p>
-                <p className="mt-0.5 text-amber-900/90 dark:text-amber-100/90">
+                <p className="mt-0.5 text-amber-900/90">
                   พบประวัติปิดงานซ่อมล่าสุดเมื่อ{' '}
                   <strong>{fmtDateTime(warrantyMatches[0].completedAt)}</strong> (ผ่านมา{' '}
                   <strong>{warrantyMatches[0].daysAgo} วัน</strong> · เหลือประกันอีก{' '}
-                  <strong>{warrantyMatches[0].remainingDays} วัน</strong>) — กรุณาตรวจสอบว่าเป็นอาการเดิม/อะไหล่เดิมหรือไม่ก่อนคิดค่าใช้จ่าย
+                  <strong>{warrantyMatches[0].remainingDays} วัน</strong>)
                 </p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {warrantyMatches.map((m) => (
-                    <Link
-                      key={m.job.id}
-                      to="/jobs/$jobId"
-                      params={{ jobId: m.job.id }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-950 transition-colors hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-900/60 dark:text-amber-100"
-                    >
-                      ดูใบงานเดิม {m.job.jobNo} ({formatBrandModel(m.job)} · {m.job.symptom})
-                    </Link>
-                  ))}
-                </div>
               </div>
             </div>
           </div>
         )}
 
-        <div ref={menuContainerRef} className="ticket-edge relative mb-4 overflow-visible rounded-2xl bg-sidebar p-4 text-sidebar-accent-foreground sm:p-5">
+        <div
+          ref={menuContainerRef}
+          className="ticket-edge relative mb-4 overflow-visible rounded-2xl bg-sidebar p-4 text-sidebar-accent-foreground sm:p-5"
+        >
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <p className="font-ticket text-xl font-bold tracking-wide text-sidebar-primary">{job.jobNo}</p>
               <h1 className="mt-0.5 font-display text-3xl font-bold tracking-tight">{job.customerName}</h1>
               <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-sidebar-foreground/80">
                 <span>
-                  รับแจ้ง {fmtDateTime(job.receivedAt)} · โดย {profileName(job.receivedBy)}
+                  รับแจ้ง {fmtDateTime(job.receivedAt)} {receivedBy ? `· โดย ${profileName(receivedBy)}` : ''}
                 </span>
                 <span
                   className={cn(
@@ -1515,6 +1020,7 @@ function JobView({ job }: { job: RepairJob }) {
                     elapsedInfo.tone === 'danger' && 'bg-destructive text-white',
                     elapsedInfo.tone === 'warn' && 'bg-amber-400 text-amber-950',
                     elapsedInfo.tone === 'done' && 'bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/40',
+                    elapsedInfo.tone === 'return' && 'bg-indigo-400/25 text-indigo-100 ring-1 ring-indigo-300/40',
                     elapsedInfo.tone === 'normal' && 'bg-sidebar-accent text-sidebar-foreground',
                   )}
                 >
@@ -1524,7 +1030,28 @@ function JobView({ job }: { job: RepairJob }) {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge status={job.status} className="whitespace-nowrap px-3 py-1 text-sm font-semibold" />
+              <StatusBadge
+                status={job.status as DomainJobStatus}
+                className="whitespace-nowrap px-3 py-1 text-sm font-semibold"
+              />
+
+              {inPendingReturn && returnReason && (
+                <span
+                  className={cn(
+                    'inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold',
+                    returnReason === 'REPAIR_DONE'
+                      ? 'border-emerald-300 bg-emerald-100 text-emerald-900'
+                      : 'border-rose-300 bg-rose-100 text-rose-900',
+                  )}
+                >
+                  {returnReason === 'REPAIR_DONE' ? (
+                    <CheckCircle2 className="size-3.5 text-emerald-700" />
+                  ) : (
+                    <XCircle className="size-3.5 text-rose-700" />
+                  )}
+                  {RETURN_REASON_LABEL[returnReason]}
+                </span>
+              )}
 
               {repairApprovedAt && (
                 <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-900">
@@ -1547,10 +1074,11 @@ function JobView({ job }: { job: RepairJob }) {
                         ? 'bg-destructive text-white'
                         : 'bg-sidebar-accent text-sidebar-accent-foreground',
                     )}
-                    title="คลิกเพื่อเปลี่ยนระดับความเร่งด่วน"
                   >
-                    <span>{changingUrgency ? 'กำลังบันทึก...' : URGENCY_LABEL[job.urgency]}</span>
-                    <ChevronDown className={cn('size-3.5 transition-transform', openMenu === 'URGENCY' && 'rotate-180')} />
+                    <span>{changingUrgency ? 'กำลังบันทึก...' : URGENCY_LABEL[job.urgency || 'MEDIUM']}</span>
+                    <ChevronDown
+                      className={cn('size-3.5 transition-transform', openMenu === 'URGENCY' && 'rotate-180')}
+                    />
                   </button>
 
                   {openMenu === 'URGENCY' && (
@@ -1558,9 +1086,7 @@ function JobView({ job }: { job: RepairJob }) {
                       role="menu"
                       className="absolute left-0 top-full z-50 mt-1.5 w-48 origin-top-left rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg sm:left-auto sm:right-0 sm:origin-top-right"
                     >
-                      <p className="px-2.5 py-1 text-[10px] font-semibold text-muted-foreground">
-                        เปลี่ยนความเร่งด่วน
-                      </p>
+                      <p className="px-2.5 py-1 text-[10px] font-semibold text-muted-foreground">เปลี่ยนความเร่งด่วน</p>
                       {(Object.keys(URGENCY_LABEL) as Urgency[]).map((u) => {
                         const isActive = u === job.urgency
                         const isHigh = u === 'URGENT' || u === 'HIGH'
@@ -1576,12 +1102,7 @@ function JobView({ job }: { job: RepairJob }) {
                             )}
                           >
                             <span className="flex items-center gap-2">
-                              <span
-                                className={cn(
-                                  'size-2 rounded-full',
-                                  isHigh ? 'bg-destructive' : 'bg-slate-400',
-                                )}
-                              />
+                              <span className={cn('size-2 rounded-full', isHigh ? 'bg-destructive' : 'bg-slate-400')} />
                               {URGENCY_LABEL[u]}
                             </span>
                             {isActive && <Check className="size-3.5 text-primary" />}
@@ -1591,15 +1112,11 @@ function JobView({ job }: { job: RepairJob }) {
                     </div>
                   )}
                 </div>
-              ) : (
-                <span className={cn('whitespace-nowrap rounded-full px-3 py-1 text-sm', job.urgency === 'URGENT' || job.urgency === 'HIGH' ? 'bg-destructive text-white' : 'bg-sidebar-accent')}>
-                  {URGENCY_LABEL[job.urgency]}
-                </span>
-              )}
+              ) : null}
             </div>
           </div>
 
-          {/* ==================== แถบปุ่มคำสั่ง: ปุ่มหลัก + สถานะอื่น ▾ (Bottom Sheet บนมือถือ) ==================== */}
+          {/* ==================== แถบปุ่มคำสั่ง ==================== */}
           <div className="no-print mt-4 flex flex-wrap items-center gap-2">
             {primaryNextStatus && (canWork || role === 'FRONT') ? (
               <div className="relative inline-flex items-center">
@@ -1609,12 +1126,11 @@ function JobView({ job }: { job: RepairJob }) {
                   onClick={() => handleQuickStatusChange(primaryNextStatus)}
                   className={cn(
                     'bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/90',
-                    secondaryNextStatuses.length > 0 && 'rounded-r-none border-r border-sidebar-primary-foreground/25 pr-3',
+                    secondaryNextStatuses.length > 0 &&
+                      'rounded-r-none border-r border-sidebar-primary-foreground/25 pr-3',
                   )}
                 >
-                  <span>
-                    {changingStatusTo === primaryNextStatus ? 'กำลังบันทึก...' : primaryButtonLabel}
-                  </span>
+                  <span>{changingStatusTo === primaryNextStatus ? 'กำลังบันทึก...' : primaryButtonLabel}</span>
                   <ArrowRight className="ml-1.5 size-4" />
                 </Button>
 
@@ -1630,16 +1146,14 @@ function JobView({ job }: { job: RepairJob }) {
                       className="rounded-l-none px-2.5 text-xs font-semibold"
                     >
                       <span>สถานะอื่น</span>
-                      <ChevronDown className={cn('ml-1 size-4 transition-transform', openMenu === 'STATUS' && 'rotate-180')} />
+                      <ChevronDown
+                        className={cn('ml-1 size-4 transition-transform', openMenu === 'STATUS' && 'rotate-180')}
+                      />
                     </Button>
 
                     {openMenu === 'STATUS' && (
                       <>
-                        {/* Backdrop สำหรับ Bottom Sheet บนมือถือ */}
-                        <div
-                          className="fixed inset-0 z-40 bg-black/40 sm:hidden"
-                          onClick={() => setOpenMenu(null)}
-                        />
+                        <div className="fixed inset-0 z-40 bg-black/40 sm:hidden" onClick={() => setOpenMenu(null)} />
                         <div
                           role="menu"
                           className={cn(
@@ -1648,9 +1162,7 @@ function JobView({ job }: { job: RepairJob }) {
                           )}
                         >
                           <div className="mb-1 flex items-center justify-between px-2 py-1 sm:px-2.5">
-                            <p className="text-[11px] font-semibold text-muted-foreground">
-                              เปลี่ยนสถานะใบงาน
-                            </p>
+                            <p className="text-[11px] font-semibold text-muted-foreground">เปลี่ยนสถานะใบงาน</p>
                             <button
                               type="button"
                               onClick={() => setOpenMenu(null)}
@@ -1661,31 +1173,24 @@ function JobView({ job }: { job: RepairJob }) {
                             </button>
                           </div>
 
-                          {normalSecondaryStatuses.map((s) => {
-                            const countsAsApproved =
-                              job.status === 'WAITING_APPROVAL' && s === 'WAITING_PARTS'
-                            return (
-                              <button
-                                key={s}
-                                type="button"
-                                role="menuitem"
-                                onClick={() => handleQuickStatusChange(s)}
-                                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left text-xs font-medium transition-colors hover:bg-muted sm:py-2"
-                              >
-                                <div className="min-w-0">
-                                  <StatusBadge status={s} />
-                                  {countsAsApproved && (
-                                    <p className="mt-0.5 text-[10px] font-medium text-emerald-700">
-                                      (นับรวมว่าลูกค้าอนุมัติแล้ว)
-                                    </p>
-                                  )}
-                                </div>
-                                <span className="shrink-0 text-[11px] text-primary">
-                                  {s === 'COMPLETED' ? 'ยืนยันปิดงาน...' : 'เปลี่ยนทันที →'}
-                                </span>
-                              </button>
-                            )
-                          })}
+                          {normalSecondaryStatuses.map((s) => (
+                            <button
+                              key={s}
+                              type="button"
+                              role="menuitem"
+                              onClick={() => handleQuickStatusChange(s)}
+                              className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left text-xs font-medium transition-colors hover:bg-muted sm:py-2"
+                            >
+                              <span className="font-semibold">{getStatusLabel(s)}</span>
+                              <span className="shrink-0 text-[11px] text-primary">
+                                {s === 'PENDING_RETURN'
+                                  ? 'เลือกเหตุผล...'
+                                  : s === 'COMPLETED'
+                                    ? 'ยืนยันปิดงาน...'
+                                    : 'เปลี่ยนทันที →'}
+                              </span>
+                            </button>
+                          ))}
 
                           {riskySecondaryStatuses.length > 0 && (
                             <>
@@ -1698,7 +1203,7 @@ function JobView({ job }: { job: RepairJob }) {
                                   onClick={() => handleQuickStatusChange(s)}
                                   className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 sm:py-2"
                                 >
-                                  <StatusBadge status={s} />
+                                  <span className="font-semibold">{getStatusLabel(s)}</span>
                                   <span className="shrink-0 text-[11px]">ระบุเหตุผล...</span>
                                 </button>
                               ))}
@@ -1727,7 +1232,9 @@ function JobView({ job }: { job: RepairJob }) {
                   <MoreHorizontal className="mr-1.5 size-4" />
                 )}
                 {copiedLine ? 'คัดลอกแจ้งช่างแล้ว!' : 'การดำเนินการ'}
-                <ChevronDown className={cn('ml-1.5 size-4 transition-transform', openMenu === 'ACTION' && 'rotate-180')} />
+                <ChevronDown
+                  className={cn('ml-1.5 size-4 transition-transform', openMenu === 'ACTION' && 'rotate-180')}
+                />
               </Button>
 
               {openMenu === 'ACTION' && (
@@ -1770,7 +1277,7 @@ function JobView({ job }: { job: RepairJob }) {
                         type="button"
                         role="menuitem"
                         disabled={revertingStatus || Boolean(changingStatusTo) || isClosing}
-                        onClick={handleRevertStatus}
+                        onClick={handleRevertClick}
                         className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-amber-700 transition-colors hover:bg-amber-50 disabled:opacity-50"
                       >
                         <Undo2 className="size-4 shrink-0" />
@@ -1779,7 +1286,7 @@ function JobView({ job }: { job: RepairJob }) {
                             {revertingStatus ? 'กำลังย้อนสถานะ...' : 'ย้อนสถานะก่อนหน้า'}
                           </p>
                           <p className="truncate text-[10px] text-amber-700/80">
-                            กลับเป็น: {STATUS_LABEL[previousStatus]}
+                            กลับเป็น: {getStatusLabel(previousStatus)}
                           </p>
                         </div>
                       </button>
@@ -1812,7 +1319,9 @@ function JobView({ job }: { job: RepairJob }) {
               >
                 <Printer className="mr-1.5 size-4" />
                 พิมพ์เอกสาร
-                <ChevronDown className={cn('ml-1.5 size-4 transition-transform', openMenu === 'PRINT' && 'rotate-180')} />
+                <ChevronDown
+                  className={cn('ml-1.5 size-4 transition-transform', openMenu === 'PRINT' && 'rotate-180')}
+                />
               </Button>
 
               {openMenu === 'PRINT' && (
@@ -1832,7 +1341,6 @@ function JobView({ job }: { job: RepairJob }) {
                       <p className="text-[10px] text-muted-foreground">ฟอร์มบันทึกซ่อม + ตารางอะไหล่ (A4)</p>
                     </div>
                   </button>
-
                   <button
                     type="button"
                     role="menuitem"
@@ -1851,6 +1359,7 @@ function JobView({ job }: { job: RepairJob }) {
           </div>
         </div>
 
+        {/* เนื้อหาหลัก */}
         <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
           <div className="grid gap-4">
             <Panel
@@ -1873,60 +1382,43 @@ function JobView({ job }: { job: RepairJob }) {
               }
             >
               <dl className="grid gap-x-4 gap-y-1.5 text-xs sm:grid-cols-2">
-                <Item label="เบอร์โทรศัพท์" value={<a href={`tel:${job.phone}`} className="font-ticket text-primary hover:underline">{job.phone}</a>} />
-                <Item label="ผู้ติดต่อ" value={job.contactName} />
-                <Item label="ที่อยู่ / สถานที่ติดตั้ง" value={job.address} wide />
+                <Item
+                  label="เบอร์โทรศัพท์"
+                  value={
+                    <a href={`tel:${job.phone}`} className="font-ticket text-primary hover:underline">
+                      {job.phone}
+                    </a>
+                  }
+                />
+                <Item label="ผู้ติดต่อ" value={contactName} />
+                <Item label="ที่อยู่ / สถานที่ติดตั้ง" value={addressText} wide />
                 <Item
                   label="วันที่นัดหมาย"
                   value={
-                    job.appointmentAt ? (
+                    apptAt ? (
                       <span className={cn(isOverdue(job) && 'font-semibold text-destructive')}>
-                        {fmtDateTime(job.appointmentAt)}
+                        {fmtDateTime(apptAt)}
                         {isOverdue(job) && ' (เกินนัด)'}
                       </span>
                     ) : isUnscheduledAssign ? (
                       <span className="whitespace-nowrap font-semibold text-rose-600">ยังไม่ระบุ</span>
-                    ) : (
-                      undefined
-                    )
+                    ) : undefined
                   }
                   wide
                 />
-                <Item label="หมายเหตุ" value={job.note} wide />
+                <Item label="หมายเหตุ" value={noteText} wide />
               </dl>
-              {job.photos > 0 && (
+              {photosCount > 0 && (
                 <p className="no-print mt-3 flex items-center gap-2 rounded-lg bg-secondary/60 px-3 py-1.5 text-xs text-muted-foreground">
-                  <Camera className="size-4" /> รูปภาพประกอบ {job.photos} รูป
+                  <Camera className="size-4" /> รูปภาพประกอบ {photosCount} รูป
                 </p>
               )}
             </Panel>
 
-            {/* คงส่วนที่เหลือของไฟล์เดิมไว้ครบถ้วน */}
-            <Panel
-              title={`รายการเครื่องซ่อม (${jobItems.length} เครื่อง)`}
-              action={
-                canEditCustomer && !closed ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setEditCustomerOpen(true)}
-                    className="no-print h-8 text-xs"
-                  >
-                    <Plus className="mr-1 size-3.5" /> เพิ่ม / แก้ไขเครื่องซ่อม
-                  </Button>
-                ) : undefined
-              }
-            >
+            <Panel title={`รายการเครื่องซ่อม (${jobItems.length} เครื่อง)`}>
               <div className="grid gap-3">
                 {jobItems.map((it, idx) => (
-                  <div
-                    key={it.id}
-                    className={cn(
-                      'rounded-xl border border-border/80 bg-muted/25 p-3',
-                      jobItems.length > 1 && 'relative',
-                    )}
-                  >
+                  <div key={it.id} className="rounded-xl border border-border/80 bg-muted/25 p-3">
                     {jobItems.length > 1 && (
                       <div className="mb-2 flex items-center justify-between border-b border-border/60 pb-1.5">
                         <span className="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 text-[11px] font-bold text-primary">
@@ -1941,10 +1433,11 @@ function JobView({ job }: { job: RepairJob }) {
                       {it.serialNo && it.serialNo !== '-' && (
                         <Item label="หมายเลขเครื่อง (S/N)" value={<span className="font-ticket">{it.serialNo}</span>} />
                       )}
-                      {it.purchaseDate && (
-                        <Item label="วันที่ซื้อ / ประกัน" value={it.purchaseDate} />
-                      )}
-                      <Item label="อาการเสีย" value={<span className="font-semibold text-foreground">{it.symptom}</span>} wide />
+                      <Item
+                        label="อาการเสีย"
+                        value={<span className="font-semibold text-foreground">{it.symptom}</span>}
+                        wide
+                      />
                       {it.details && <Item label="รายละเอียดเพิ่มเติม" value={it.details} wide />}
                     </dl>
                   </div>
@@ -1964,30 +1457,10 @@ function JobView({ job }: { job: RepairJob }) {
                 <div className="grid gap-3">
                   {symptomAnalyses.map((item, idx) => (
                     <div key={idx} className="rounded-xl border border-primary/20 bg-primary/5 p-3 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="font-bold text-foreground">{item.title}</p>
-                        <span className="rounded border border-border bg-background px-1.5 py-0.5 font-ticket text-[10px] text-muted-foreground">
-                          พบคำ: {item.matchedBy}
-                        </span>
-                      </div>
-                      <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                        <div>
-                          <p className="font-semibold text-muted-foreground">สาเหตุที่เป็นไปได้:</p>
-                          <ul className="mt-1 list-disc space-y-0.5 pl-4 text-foreground/90">
-                            {item.possibleCauses.map((c, i) => (
-                              <li key={i}>{c}</li>
-                            ))}
-                          </ul>
-                        </div>
-                        <div>
-                          <p className="font-semibold text-muted-foreground">คำถามแนะนำสำหรับช่าง/แอดมิน:</p>
-                          <ul className="mt-1 list-disc space-y-0.5 pl-4 text-foreground/90">
-                            {item.recommendedQuestions.map((q, i) => (
-                              <li key={i}>{q}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      </div>
+                      <p className="font-bold text-foreground">{item.title}</p>
+                      <p className="mt-1 text-muted-foreground">
+                        สาเหตุที่เป็นไปได้: {item.possibleCauses.join(', ')}
+                      </p>
                     </div>
                   ))}
                 </div>
@@ -1999,20 +1472,24 @@ function JobView({ job }: { job: RepairJob }) {
             </div>
 
             <Panel title="อะไหล่ที่ใช้">
-              {job.parts.length === 0 ? (
+              {(job.parts || []).length === 0 ? (
                 <p className="text-xs text-muted-foreground">ยังไม่มีการเบิกอะไหล่สำหรับงานนี้</p>
               ) : (
                 <ul className="divide-y divide-border text-xs">
-                  {job.parts.map((p, i) => {
+                  {(job.parts || []).map((p, i) => {
                     const item = inventory.find((x) => x.id === p.partId)
                     return (
                       <li key={i} className="flex items-center justify-between gap-2 py-1.5">
                         <div>
                           <p className="font-medium">{item?.name || 'อะไหล่'}</p>
-                          <p className="font-ticket text-[10px] text-muted-foreground">{item?.code} · {fmtDateTime(p.at)} · {profileName(p.by)}</p>
+                          <p className="font-ticket text-[10px] text-muted-foreground">
+                            {item?.code} {p.at ? `· ${fmtDateTime(p.at)}` : ''} {p.by ? `· ${profileName(p.by)}` : ''}
+                          </p>
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className="font-ticket">× {p.qty} {item?.unit}</span>
+                          <span className="font-ticket">
+                            × {p.qty} {item?.unit}
+                          </span>
                           {canWork && !closed && p.qty > 0 && (
                             <Button
                               type="button"
@@ -2021,7 +1498,6 @@ function JobView({ job }: { job: RepairJob }) {
                               disabled={returningPartIdx === i}
                               onClick={() => handleReturnPart(p.partId, p.qty, item?.name || 'อะไหล่', i)}
                               className="no-print h-7 px-2 text-[11px] text-amber-700 hover:bg-amber-50 hover:text-amber-800"
-                              title="คืนอะไหล่รายการนี้กลับเข้าสต๊อก"
                             >
                               <RotateCcw className="mr-1 size-3" />
                               {returningPartIdx === i ? 'กำลังคืน...' : 'คืนสต๊อก'}
@@ -2061,7 +1537,13 @@ function JobView({ job }: { job: RepairJob }) {
                       <span
                         className={cn(
                           'absolute -left-[7px] top-1 size-3 rounded-full ring-4 ring-card',
-                          isCallLog ? 'bg-blue-500' : isRevertLog ? 'bg-amber-500' : i === 0 ? 'bg-highlight' : 'bg-border',
+                          isCallLog
+                            ? 'bg-blue-500'
+                            : isRevertLog
+                              ? 'bg-amber-500'
+                              : i === 0
+                                ? 'bg-highlight'
+                                : 'bg-border',
                         )}
                       />
                       <p className="text-xs font-semibold">
@@ -2069,13 +1551,13 @@ function JobView({ job }: { job: RepairJob }) {
                           <span className="text-blue-700">บันทึกการโทรติดตามลูกค้า</span>
                         ) : isRevertLog ? (
                           <span className="text-amber-700">
-                            ย้อนสถานะ: {h.from ? <>{STATUS_LABEL[h.from as JobStatus]} → </> : null}
-                            {STATUS_LABEL[h.to as JobStatus] || h.to}
+                            ย้อนสถานะ: {h.from ? <>{getStatusLabel(h.from)} → </> : null}
+                            {getStatusLabel(h.to)}
                           </span>
                         ) : (
                           <>
-                            {h.from ? <>{STATUS_LABEL[h.from as JobStatus]} → </> : null}
-                            {STATUS_LABEL[h.to as JobStatus] || h.to}
+                            {h.from ? <>{getStatusLabel(h.from)} → </> : null}
+                            {getStatusLabel(h.to)}
                           </>
                         )}
                       </p>
@@ -2105,214 +1587,19 @@ function JobView({ job }: { job: RepairJob }) {
         </div>
       </div>
 
-      {/* Dialogs: Quote, CallLog, EditCustomer, CompleteJob, CancelJob, IssuePart */}
-      <Dialog open={quoteOpen} onOpenChange={setQuoteOpen}>
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <FileText className="size-5 text-primary" /> จัดทำใบเสนอราคา / ประเมินค่าซ่อม (<JobNo>QT-{job.jobNo}</JobNo>)
-            </DialogTitle>
-            <DialogDescription>
-              ระบุรายการอะไหล่และค่าบริการซ่อมเพื่อสั่งพิมพ์ใบเสนอราคาขนาด A4 ให้ลูกค้าอนุมัติ
-            </DialogDescription>
-          </DialogHeader>
+      {/* Dialog เข้า PENDING_RETURN (2 ป้ายย่อย · ไม่มีจุดวางเครื่อง) */}
+      <PendingReturnDialog job={job} open={pendingReturnDialogOpen} onOpenChange={setPendingReturnDialogOpen} />
 
-          <div className="grid gap-3">
-            <div className="rounded-xl border border-primary/25 bg-primary/5 p-3">
-              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-bold text-primary">ดึงรายการอะไหล่จากสต๊อกเข้าใบเสนอราคา</p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={handleSyncJobPartsToQuote}
-                  className="h-7 bg-background px-2.5 text-[11px]"
-                >
-                  <RefreshCw className="mr-1 size-3" /> ซิงก์อะไหล่ที่เบิกในใบงาน ({job.parts.filter((p) => p.qty > 0).length})
-                </Button>
-              </div>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <select
-                  aria-label="เลือกอะไหล่จากสต๊อก"
-                  className="native-select flex-1 bg-background text-xs"
-                  value={quoteStockPartId}
-                  onChange={(e) => setQuoteStockPartId(e.target.value)}
-                >
-                  <option value="">— เลือกอะไหล่จากสต๊อก ({inventory.length} รายการ) —</option>
-                  {inventory.map((inv) => {
-                    const p = Number(
-                      (inv as { price?: number; sellPrice?: number; cost?: number }).price ??
-                        (inv as { price?: number; sellPrice?: number; cost?: number }).sellPrice ??
-                        (inv as { price?: number; sellPrice?: number; cost?: number }).cost ??
-                        0,
-                    )
-                    return (
-                      <option key={inv.id} value={inv.id}>
-                        {inv.code} · {inv.name} (คงเหลือ {inv.onHand} {inv.unit}
-                        {p > 0 ? ` · ${fmtMoney(p)} บ.` : ''})
-                      </option>
-                    )
-                  })}
-                </select>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={handleAddStockToQuote}
-                  disabled={!quoteStockPartId}
-                  className="h-10 shrink-0 text-xs"
-                >
-                  <Plus className="mr-1 size-3.5" /> เพิ่มจากสต๊อก
-                </Button>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-bold text-foreground">รายการประเมินราคา ({quoteLines.length} รายการ)</p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-8 text-xs"
-                onClick={() =>
-                  setQuoteLines((prev) => [
-                    ...prev,
-                    { id: `line-${Date.now()}`, source: 'CUSTOM', description: '', qty: 1, unit: 'ชิ้น', unitPrice: 0 },
-                  ])
-                }
-              >
-                <Plus className="mr-1 size-3.5" /> เพิ่มรายการพิมพ์เอง
-              </Button>
-            </div>
-
-            <div className="grid gap-2.5">
-              {quoteLines.map((line, idx) => {
-                const rowSum = (Number(line.qty) || 0) * (Number(line.unitPrice) || 0)
-                return (
-                  <div key={line.id} className="grid gap-2.5 rounded-xl border border-border bg-muted/30 p-3">
-                    <div className="flex items-start gap-2">
-                      <div className="flex-1">
-                        <Field label={`รายการที่ ${idx + 1}${line.source === 'JOB_PART' ? ' (จากอะไหล่ในใบงาน)' : ''}`} htmlFor={`q-desc-${idx}`}>
-                          <Input
-                            id={`q-desc-${idx}`}
-                            value={line.description}
-                            onChange={(e) =>
-                              setQuoteLines((prev) =>
-                                prev.map((item, i) => (i === idx ? { ...item, source: 'CUSTOM', description: e.target.value } : item)),
-                              )
-                            }
-                            placeholder="ชื่ออะไหล่ หรือ ค่าบริการซ่อม"
-                          />
-                        </Field>
-                      </div>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        disabled={quoteLines.length <= 1}
-                        onClick={() => setQuoteLines((prev) => prev.filter((_, i) => i !== idx))}
-                        className="mt-6 shrink-0 text-destructive hover:bg-destructive/10"
-                        title="ลบรายการ"
-                      >
-                        <Trash2 className="size-4" />
-                      </Button>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2">
-                      <Field label="จำนวน" htmlFor={`q-qty-${idx}`}>
-                        <Input
-                          id={`q-qty-${idx}`}
-                          type="number"
-                          min={1}
-                          value={line.qty}
-                          onChange={(e) =>
-                            setQuoteLines((prev) =>
-                              prev.map((item, i) => (i === idx ? { ...item, source: 'CUSTOM', qty: Number(e.target.value) } : item)),
-                            )
-                          }
-                        />
-                      </Field>
-                      <Field label="หน่วย" htmlFor={`q-unit-${idx}`}>
-                        <Input
-                          id={`q-unit-${idx}`}
-                          value={line.unit}
-                          onChange={(e) =>
-                            setQuoteLines((prev) =>
-                              prev.map((item, i) => (i === idx ? { ...item, source: 'CUSTOM', unit: e.target.value } : item)),
-                            )
-                          }
-                        />
-                      </Field>
-                      <Field label={`ราคา/หน่วย (${fmtMoney(rowSum)})`} htmlFor={`q-price-${idx}`}>
-                        <Input
-                          id={`q-price-${idx}`}
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={line.unitPrice}
-                          onChange={(e) =>
-                            setQuoteLines((prev) =>
-                              prev.map((item, i) => (i === idx ? { ...item, source: 'CUSTOM', unitPrice: Number(e.target.value) } : item)),
-                            )
-                          }
-                        />
-                      </Field>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="กำหนดยืนราคา (วัน)" htmlFor="q-valid-days">
-                <Input
-                  id="q-valid-days"
-                  type="number"
-                  min={1}
-                  value={quoteValidDays}
-                  onChange={(e) => setQuoteValidDays(Number(e.target.value) || 15)}
-                />
-              </Field>
-              <div className="flex items-end pb-1">
-                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium">
-                  <input
-                    type="checkbox"
-                    checked={quoteVat}
-                    onChange={(e) => setQuoteVat(e.target.checked)}
-                    className="size-4 rounded border-input accent-primary"
-                  />
-                  คำนวณภาษีมูลค่าเพิ่ม (VAT 7%)
-                </label>
-              </div>
-            </div>
-
-            <Field label="หมายเหตุและเงื่อนไขบนใบเสนอราคา" htmlFor="q-note">
-              <Textarea
-                id="q-note"
-                rows={2}
-                value={quoteNote}
-                onChange={(e) => setQuoteNote(e.target.value)}
-              />
-            </Field>
-
-            <div className="rounded-xl border border-border bg-secondary/40 p-3 text-right text-xs">
-              <p>รวมเป็นเงิน: <span className="font-semibold">{fmtMoney(quoteSubtotal)} บาท</span></p>
-              {quoteVat && <p>VAT 7%: <span className="font-semibold">{fmtMoney(quoteVatAmount)} บาท</span></p>}
-              <p className="mt-1 text-base font-bold text-primary">
-                ยอดสุทธิรวมทั้งสิ้น: {fmtMoney(quoteGrandTotal)} บาท
-              </p>
-            </div>
-          </div>
-
-          <DialogFooter className="gap-2">
-            <Button type="button" variant="outline" onClick={() => setQuoteOpen(false)}>
-              ปิด
-            </Button>
-            <Button type="button" onClick={handlePrintQuote}>
-              <Printer className="mr-1.5 size-4" /> สั่งพิมพ์ใบเสนอราคา (A4)
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* Dialog ย้อนกลับจาก PENDING_RETURN (เฉพาะ ADMIN · ไม่ถาม PIN ซ้ำ) */}
+      <RevertPendingReturnDialog
+        job={job}
+        role={role}
+        previousStatus={previousStatus}
+        open={revertDialogOpen}
+        onOpenChange={setRevertDialogOpen}
+        submitting={revertingStatus}
+        onConfirm={(dest, reason) => handleRevertStatus(reason, dest)}
+      />
 
       <CallLogDialog job={job} open={callLogOpen} onOpenChange={setCallLogOpen} />
       <EditCustomerDialog job={job} open={editCustomerOpen} onOpenChange={setEditCustomerOpen} />
@@ -2325,7 +1612,483 @@ function JobView({ job }: { job: RepairJob }) {
       />
       <CancelJobDialog job={job} open={cancelDialogOpen} onOpenChange={setCancelDialogOpen} />
       <IssuePartDialog job={job} open={partOpen} onOpenChange={setPartOpen} />
+
+      {/* Dialog ใบเสนอราคา */}
+      <Dialog open={quoteOpen} onOpenChange={setQuoteOpen}>
+        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FileText className="size-5 text-primary" /> จัดทำใบเสนอราคา / ประเมินค่าซ่อม (
+              <JobNo>QT-{job.jobNo}</JobNo>)
+            </DialogTitle>
+            <DialogDescription>
+              ตรวจสอบหรือแก้ไขรายการอะไหล่และค่าบริการก่อนพิมพ์ใบเสนอราคาให้ลูกค้าอนุมัติ
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="grid gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-foreground">รายการประเมินราคา ({quoteLines.length} รายการ)</p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button type="button" variant="outline" size="sm" onClick={handleSyncJobPartsToQuote}>
+                  ซิงก์อะไหล่จากใบงาน
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    setQuoteLines((prev) => [
+                      ...prev,
+                      { id: `custom-${Date.now()}`, source: 'CUSTOM', description: '', qty: 1, unit: 'ชิ้น', unitPrice: 0 },
+                    ])
+                  }
+                >
+                  <Plus className="mr-1 size-3.5" /> เพิ่มรายการ
+                </Button>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <select
+                className="native-select flex-1 text-xs"
+                value={quoteStockPartId}
+                onChange={(e) => setQuoteStockPartId(e.target.value)}
+              >
+                <option value="">— เลือกอะไหล่จากสต๊อกเพื่อเพิ่ม —</option>
+                {inventory.map((inv) => (
+                  <option key={inv.id} value={inv.id}>
+                    {inv.code} · {inv.name} (คงเหลือ {inv.onHand ?? inv.qty} {inv.unit})
+                  </option>
+                ))}
+              </select>
+              <Button type="button" variant="secondary" size="sm" onClick={handleAddStockToQuote}>
+                เพิ่มจากสต๊อก
+              </Button>
+            </div>
+
+            <div className="grid gap-2">
+              {quoteLines.map((line, idx) => (
+                <div
+                  key={line.id}
+                  className="grid grid-cols-[1fr_72px_96px_36px] items-center gap-2 rounded-lg border border-border p-2 text-xs"
+                >
+                  <Input
+                    value={line.description}
+                    onChange={(e) =>
+                      setQuoteLines((prev) =>
+                        prev.map((row, i) => (i === idx ? { ...row, description: e.target.value } : row)),
+                      )
+                    }
+                    placeholder="รายละเอียดรายการ"
+                  />
+                  <Input
+                    type="number"
+                    min={0}
+                    value={line.qty}
+                    onChange={(e) =>
+                      setQuoteLines((prev) =>
+                        prev.map((row, i) => (i === idx ? { ...row, qty: Number(e.target.value) || 0 } : row)),
+                      )
+                    }
+                  />
+                  <Input
+                    type="number"
+                    min={0}
+                    value={line.unitPrice}
+                    onChange={(e) =>
+                      setQuoteLines((prev) =>
+                        prev.map((row, i) => (i === idx ? { ...row, unitPrice: Number(e.target.value) || 0 } : row)),
+                      )
+                    }
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-8 text-destructive"
+                    onClick={() => setQuoteLines((prev) => prev.filter((_, i) => i !== idx))}
+                    aria-label="ลบรายการ"
+                  >
+                    <Trash2 className="size-4" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="ยืนราคา (วัน)" htmlFor="quote-valid-days">
+                <Input
+                  id="quote-valid-days"
+                  type="number"
+                  min={1}
+                  value={quoteValidDays}
+                  onChange={(e) => setQuoteValidDays(Number(e.target.value) || 15)}
+                />
+              </Field>
+              <label className="flex items-center gap-2 pt-6 text-xs font-medium">
+                <input
+                  type="checkbox"
+                  checked={quoteVat}
+                  onChange={(e) => setQuoteVat(e.target.checked)}
+                  className="size-4 rounded border-border"
+                />
+                คิดภาษีมูลค่าเพิ่ม (VAT 7%)
+              </label>
+            </div>
+
+            <Field label="หมายเหตุใบเสนอราคา" htmlFor="quote-note">
+              <Textarea id="quote-note" rows={2} value={quoteNote} onChange={(e) => setQuoteNote(e.target.value)} />
+            </Field>
+
+            <div className="rounded-xl border border-border bg-secondary/40 p-3 text-right text-xs">
+              <p>รวมเป็นเงิน: {fmtMoney(quoteSubtotal)} บาท</p>
+              {quoteVat && <p>ภาษีมูลค่าเพิ่ม 7%: {fmtMoney(quoteVatAmount)} บาท</p>}
+              <p className="mt-1 text-base font-bold text-primary">
+                ยอดสุทธิรวมทั้งสิ้น: {fmtMoney(quoteGrandTotal)} บาท
+              </p>
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setQuoteOpen(false)}>
+              ปิด
+            </Button>
+            <Button type="button" onClick={handlePrintQuote}>
+              <Printer className="mr-1.5 size-4" /> พิมพ์ใบเสนอราคา
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ==================== แผ่นพิมพ์ A4 (ใบช่างออกหน้างาน / ใบเสนอราคา) ==================== */}
+      <div ref={printSheetRef} className="print-sheet hidden print:block">
+        <div className="flex items-start justify-between border-b-2 border-black pb-2">
+          <div>
+            <h1 className="text-base font-bold">{company.nameTh}</h1>
+            <p className="text-[11px] text-neutral-700">{company.address || ''}</p>
+            <p className="text-[11px] text-neutral-700">โทร: {company.phone || '-'}</p>
+          </div>
+          <div className="text-right">
+            <p className="text-sm font-bold">
+              {printMode === 'QUOTE' ? 'ใบเสนอราคาซ่อม / QUOTATION' : 'ใบปฏิบัติงานซ่อมหน้างาน / JOB SHEET'}
+            </p>
+            <p className="font-ticket text-xs">
+              เลขที่: {printMode === 'QUOTE' ? `QT-${job.jobNo}` : job.jobNo}
+            </p>
+            <p className="text-[11px]">วันที่รับแจ้ง: {fmtDateTime(job.receivedAt)}</p>
+          </div>
+        </div>
+
+        <div className="mt-2 grid grid-cols-2 gap-2 border border-black p-2 text-[11px]">
+          <div>
+            <p>
+              <strong>ลูกค้า:</strong> {job.customerName}
+            </p>
+            <p>
+              <strong>โทร:</strong> {job.phone}
+            </p>
+            <p>
+              <strong>ที่อยู่:</strong> {addressText || '-'}
+            </p>
+          </div>
+          <div>
+            <p>
+              <strong>สถานะ:</strong> {getStatusLabel(job.status)}
+            </p>
+            <p>
+              <strong>ความเร่งด่วน:</strong> {URGENCY_LABEL[job.urgency || 'MEDIUM']}
+            </p>
+            <p>
+              <strong>นัดหมาย:</strong> {apptAt ? fmtDateTime(apptAt) : '-'}
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-2 border border-black p-2 text-[11px]">
+          <p className="font-bold">รายการเครื่องซ่อม</p>
+          {jobItems.map((it, idx) => (
+            <p key={it.id} className="mt-0.5">
+              {idx + 1}. {formatBrandModel(it)} ({it.machineType})
+              {it.serialNo && it.serialNo !== '-' ? ` · S/N: ${it.serialNo}` : ''} — อาการ: {it.symptom}
+            </p>
+          ))}
+        </div>
+
+        {printMode === 'QUOTE' ? (
+          <>
+            <table className="mt-2 w-full border-collapse border border-black text-[11px]">
+              <thead>
+                <tr className="bg-neutral-100">
+                  <th className="border border-black px-2 py-1 text-left">รายการ</th>
+                  <th className="border border-black px-2 py-1 text-right">จำนวน</th>
+                  <th className="border border-black px-2 py-1 text-right">ราคา/หน่วย</th>
+                  <th className="border border-black px-2 py-1 text-right">รวมเงิน</th>
+                </tr>
+              </thead>
+              <tbody>
+                {quoteLines.map((l) => (
+                  <tr key={l.id}>
+                    <td className="border border-black px-2 py-1">{l.description || '-'}</td>
+                    <td className="border border-black px-2 py-1 text-right">
+                      {l.qty} {l.unit}
+                    </td>
+                    <td className="border border-black px-2 py-1 text-right">{fmtMoney(l.unitPrice)}</td>
+                    <td className="border border-black px-2 py-1 text-right">{fmtMoney(l.qty * l.unitPrice)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="mt-2 flex justify-between gap-4 text-[11px]">
+              <div className="whitespace-pre-line text-neutral-700">
+                <p className="font-bold text-black">เงื่อนไข (ยืนราคา {quoteValidDays} วัน)</p>
+                {quoteNote}
+              </div>
+              <div className="min-w-48 text-right">
+                <p>รวมเป็นเงิน: {fmtMoney(quoteSubtotal)}</p>
+                {quoteVat && <p>VAT 7%: {fmtMoney(quoteVatAmount)}</p>}
+                <p className="border-t border-black pt-1 text-xs font-bold">
+                  ยอดสุทธิ: {fmtMoney(quoteGrandTotal)} บาท
+                </p>
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="mt-2 border border-black p-2 text-[11px]">
+            <p className="font-bold">บันทึกผลการตรวจสอบ / อะไหล่ที่ใช้</p>
+            <p className="mt-1">ผลการตรวจสอบ: {job.diagnosis || '........................................................'}</p>
+            <p className="mt-1">วิธีแก้ไข: {job.resolution || '........................................................'}</p>
+            <p className="mt-1">ผลการซ่อม: {job.result || '........................................................'}</p>
+          </div>
+        )}
+
+        <div className="mt-6 grid grid-cols-2 gap-8 text-center text-[11px]">
+          <div>
+            <div className="mx-auto w-44 border-b border-black pt-6" />
+            <p className="mt-1">ผู้รับมอบ / ช่างผู้ปฏิบัติงาน</p>
+          </div>
+          <div>
+            <div className="mx-auto w-44 border-b border-black pt-6" />
+            <p className="mt-1">
+              {printMode === 'QUOTE' ? 'ผู้มีอำนาจอนุมัติ / ลูกค้า' : 'ผู้รับเครื่องคืน / ลูกค้า'}
+            </p>
+          </div>
+        </div>
+      </div>
     </div>
+  )
+}
+
+function PendingReturnDialog({
+  job,
+  open,
+  onOpenChange,
+}: {
+  job: RepairJob
+  open: boolean
+  onOpenChange: (v: boolean) => void
+}) {
+  const { changeStatus, updateJob } = useAppStore()
+  const [reason, setReason] = React.useState<ReturnReason>(() => detectReturnReason(job))
+  const [note, setNote] = React.useState('')
+  const [submitting, setSubmitting] = React.useState(false)
+
+  React.useEffect(() => {
+    if (open) {
+      setReason(detectReturnReason(job))
+      setNote('')
+      setSubmitting(false)
+    }
+  }, [open, job])
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => !submitting && onOpenChange(v)}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>
+            เปลี่ยนเป็น “รอส่งเครื่องคืน” · <JobNo>{job.jobNo}</JobNo>
+          </DialogTitle>
+          <DialogDescription>เลือกเหตุผลการรอคืน (2 ป้ายย่อย) โดยไม่ต้องระบุจุดวางเครื่อง</DialogDescription>
+        </DialogHeader>
+        <form
+          className="grid gap-4"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            if (submitting) return
+            setSubmitting(true)
+            try {
+              await updateJob(job.id, {
+                returnReason: reason,
+                return_reason: reason,
+              } as Record<string, unknown>)
+              const historyNote = `${RETURN_REASON_LABEL[reason]}${note.trim() ? ` · ${note.trim()}` : ''}`
+              const res = await changeStatus(job.id, 'PENDING_RETURN' as DomainJobStatus, historyNote)
+              if (!res.ok) {
+                toast.error(res.error)
+                return
+              }
+              toast.success(`เปลี่ยนเป็น “รอส่งเครื่องคืน (${RETURN_REASON_LABEL[reason]})” แล้ว`)
+              onOpenChange(false)
+            } finally {
+              setSubmitting(false)
+            }
+          }}
+        >
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setReason('REPAIR_DONE')}
+              className={cn(
+                'rounded-xl border p-3 text-left text-xs transition-colors',
+                reason === 'REPAIR_DONE'
+                  ? 'border-emerald-500 bg-emerald-50 font-bold text-emerald-900'
+                  : 'border-border bg-muted/30 text-muted-foreground hover:bg-muted',
+              )}
+            >
+              <p className="text-sm">ซ่อมเสร็จรอคืน</p>
+              <p className="mt-0.5 text-[11px] font-normal">ซ่อมเสร็จแล้ว รอส่งมอบ</p>
+            </button>
+            <button
+              type="button"
+              onClick={() => setReason('NOT_APPROVED')}
+              className={cn(
+                'rounded-xl border p-3 text-left text-xs transition-colors',
+                reason === 'NOT_APPROVED'
+                  ? 'border-rose-500 bg-rose-50 font-bold text-rose-900'
+                  : 'border-border bg-muted/30 text-muted-foreground hover:bg-muted',
+              )}
+            >
+              <p className="text-sm">ไม่อนุมัติซ่อมรอคืน</p>
+              <p className="mt-0.5 text-[11px] font-normal">ลูกค้าไม่ซ่อม รอคืนเครื่อง</p>
+            </button>
+          </div>
+
+          <Field label="หมายเหตุเพิ่มเติม (ถ้ามี)" htmlFor="pending-return-note">
+            <Textarea
+              id="pending-return-note"
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="เช่น นัดลูกค้ารับช่วงบ่าย หรือแจ้งผลประเมินแล้ว"
+            />
+          </Field>
+
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={submitting} onClick={() => onOpenChange(false)}>
+              ยกเลิก
+            </Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'กำลังบันทึก...' : 'ยืนยันรอส่งเครื่องคืน'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function RevertPendingReturnDialog({
+  job,
+  role,
+  previousStatus,
+  open,
+  onOpenChange,
+  submitting,
+  onConfirm,
+}: {
+  job: RepairJob
+  role: string
+  previousStatus: JobStatus | null
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  submitting: boolean
+  onConfirm: (dest: JobStatus, reason: string) => void
+}) {
+  const isAdmin = canRevertFromPendingReturn(role)
+  const fallbackCandidates: JobStatus[] = ['IN_PROGRESS', 'WAITING_PARTS', 'WAITING_APPROVAL']
+  const candidates = React.useMemo(() => {
+    const list: JobStatus[] = []
+    if (previousStatus && !isPendingReturn(previousStatus)) list.push(previousStatus)
+    for (const c of fallbackCandidates) {
+      if (!list.includes(c)) list.push(c)
+    }
+    return list
+  }, [previousStatus])
+
+  const [dest, setDest] = React.useState<JobStatus>(candidates[0] || 'IN_PROGRESS')
+  const [reason, setReason] = React.useState('')
+
+  React.useEffect(() => {
+    if (open) {
+      setDest(candidates[0] || 'IN_PROGRESS')
+      setReason('')
+    }
+  }, [open, candidates])
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => !submitting && onOpenChange(v)}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>
+            ย้อนสถานะจาก “รอส่งเครื่องคืน” · <JobNo>{job.jobNo}</JobNo>
+          </DialogTitle>
+          <DialogDescription>
+            {isAdmin
+              ? 'ยืนยันสิทธิ์ผู้ดูแลระบบ (ADMIN) จากเซสชันแล้ว ไม่ต้องกรอก PIN ซ้ำ'
+              : 'เฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้นที่ย้อนสถานะจากรอส่งเครื่องคืนได้'}
+          </DialogDescription>
+        </DialogHeader>
+
+        <form
+          className="grid gap-4"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!isAdmin) return toast.error('ไม่มีสิทธิ์ย้อนสถานะ')
+            const trimmed = reason.trim()
+            if (!trimmed) return toast.error('กรุณาระบุเหตุผลการย้อนสถานะ')
+            onConfirm(dest, trimmed)
+          }}
+        >
+          <Field label="ย้อนกลับไปสถานะ" htmlFor="revert-dest">
+            <select
+              id="revert-dest"
+              className="native-select"
+              value={dest}
+              onChange={(e) => setDest(e.target.value as JobStatus)}
+              disabled={!isAdmin || submitting}
+            >
+              {candidates.map((c) => (
+                <option key={c} value={c}>
+                  {getStatusLabel(c)}
+                </option>
+              ))}
+            </select>
+          </Field>
+
+          <Field label="เหตุผลการย้อนสถานะ" htmlFor="revert-reason" required>
+            <Textarea
+              id="revert-reason"
+              rows={3}
+              autoFocus
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="เช่น ลูกค้าเปลี่ยนใจขอซ่อมต่อ / พบจุดเสียเพิ่มเติม"
+              disabled={!isAdmin || submitting}
+              required
+            />
+          </Field>
+
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={submitting} onClick={() => onOpenChange(false)}>
+              ปิด
+            </Button>
+            <Button type="submit" disabled={!isAdmin || submitting || !reason.trim()}>
+              {submitting ? 'กำลังย้อนสถานะ...' : 'ยืนยันย้อนสถานะ (ADMIN)'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -2338,15 +2101,7 @@ function Item({ label, value, wide }: { label: string; value?: React.ReactNode; 
   )
 }
 
-function CallLogDialog({
-  job,
-  open,
-  onOpenChange,
-}: {
-  job: RepairJob
-  open: boolean
-  onOpenChange: (v: boolean) => void
-}) {
+function CallLogDialog({ job, open, onOpenChange }: { job: RepairJob; open: boolean; onOpenChange: (v: boolean) => void }) {
   const { changeStatus } = useAppStore()
   const [callNote, setCallNote] = React.useState('')
 
@@ -2356,7 +2111,7 @@ function CallLogDialog({
         <DialogHeader>
           <DialogTitle>บันทึกการโทรติดตามลูกค้า</DialogTitle>
           <DialogDescription>
-            โทรหา <span className="font-semibold text-foreground">{job.customerName}</span> ({job.phone}) — บันทึกประวัติลงไทม์ไลน์ใบงาน <JobNo>{job.jobNo}</JobNo>
+            โทรหา <span className="font-semibold text-foreground">{job.customerName}</span> ({job.phone})
           </DialogDescription>
         </DialogHeader>
         <form
@@ -2365,42 +2120,30 @@ function CallLogDialog({
             e.preventDefault()
             const trimmed = callNote.trim()
             if (!trimmed) return toast.error('กรุณาระบุรายละเอียดผลการโทรติดต่อ')
-            const res = await changeStatus(job.id, job.status, `📞 ${trimmed}`)
+            const res = await changeStatus(job.id, job.status as DomainJobStatus, `📞 ${trimmed}`)
             if (!res.ok) return toast.error(res.error)
             toast.success('บันทึกประวัติการโทรเรียบร้อยแล้ว')
             setCallNote('')
             onOpenChange(false)
           }}
         >
-          <div>
-            <p className="mb-1.5 text-xs font-medium text-muted-foreground">เลือกข้อความด่วน:</p>
-            <div className="flex flex-wrap gap-1.5">
-              {CALL_LOG_TEMPLATES.map((tpl) => (
-                <button
-                  key={tpl}
-                  type="button"
-                  onClick={() => setCallNote(tpl)}
-                  className={cn(
-                    'rounded-full border px-2.5 py-1 text-[11px] transition-colors',
-                    callNote === tpl
-                      ? 'border-blue-500 bg-blue-50 font-semibold text-blue-900'
-                      : 'border-border bg-muted/50 text-foreground hover:bg-muted',
-                  )}
-                >
-                  {tpl}
-                </button>
-              ))}
-            </div>
+          <div className="flex flex-wrap gap-1.5">
+            {CALL_LOG_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl}
+                type="button"
+                onClick={() => setCallNote(tpl)}
+                className={cn(
+                  'rounded-full border px-2.5 py-1 text-[11px]',
+                  callNote === tpl ? 'border-blue-500 bg-blue-50 font-semibold text-blue-900' : 'border-border bg-muted/50',
+                )}
+              >
+                {tpl}
+              </button>
+            ))}
           </div>
-          <Field label="รายละเอียดผลการโทร / ข้อตกลงกับลูกค้า" htmlFor="call-log-note" required>
-            <Textarea
-              id="call-log-note"
-              rows={3}
-              placeholder="เช่น โทรแจ้งค่าอะไหล่ 1,250 บาท ลูกค้าตกลงซ่อม นัดเข้าวันศุกร์ 10:00 น."
-              value={callNote}
-              onChange={(e) => setCallNote(e.target.value)}
-              required
-            />
+          <Field label="รายละเอียดผลการโทร" htmlFor="call-log-note" required>
+            <Textarea id="call-log-note" rows={3} value={callNote} onChange={(e) => setCallNote(e.target.value)} required />
           </Field>
           <DialogFooter>
             <Button type="submit" size="lg">
@@ -2413,15 +2156,7 @@ function CallLogDialog({
   )
 }
 
-function RepairNotes({
-  job,
-  items,
-  editable,
-}: {
-  job: RepairJob
-  items: NormalizedJobItem[]
-  editable: boolean
-}) {
+function RepairNotes({ job, items, editable }: { job: RepairJob; items: NormalizedJobItem[]; editable: boolean }) {
   const { updateJob } = useAppStore()
   const [saving, setSaving] = React.useState(false)
   const [notesByItem, setNotesByItem] = React.useState<
@@ -2443,10 +2178,7 @@ function RepairNotes({
   const updateField = (itemId: string, field: 'diagnosis' | 'resolution' | 'result', value: string) => {
     setNotesByItem((prev) => ({
       ...prev,
-      [itemId]: {
-        ...(prev[itemId] ?? { diagnosis: '', resolution: '', result: '' }),
-        [field]: value,
-      },
+      [itemId]: { ...(prev[itemId] ?? { diagnosis: '', resolution: '', result: '' }), [field]: value },
     }))
   }
 
@@ -2458,141 +2190,72 @@ function RepairNotes({
           e.preventDefault()
           setSaving(true)
           try {
-            const itemResults = items.map((it) => {
-              const entry = notesByItem[it.id] ?? { diagnosis: '', resolution: '', result: '' }
-              return {
-                id: it.id,
-                diagnosis: entry.diagnosis.trim() || null,
-                resolution: entry.resolution.trim() || null,
-                result: entry.result.trim() || null,
-              }
-            })
-
-            const summaryDiagnosis =
-              items.length > 1
-                ? items
-                    .map((it, i) => {
-                      const d = notesByItem[it.id]?.diagnosis?.trim()
-                      return d ? `เครื่องที่ ${i + 1} (${it.machineType}): ${d}` : ''
-                    })
-                    .filter(Boolean)
-                    .join('\n') || null
-                : itemResults[0]?.diagnosis ?? null
-
-            const summaryResolution =
-              items.length > 1
-                ? items
-                    .map((it, i) => {
-                      const r = notesByItem[it.id]?.resolution?.trim()
-                      return r ? `เครื่องที่ ${i + 1} (${it.machineType}): ${r}` : ''
-                    })
-                    .filter(Boolean)
-                    .join('\n') || null
-                : itemResults[0]?.resolution ?? null
-
-            const summaryResult =
-              items.length > 1
-                ? items
-                    .map((it, i) => {
-                      const res = notesByItem[it.id]?.result?.trim()
-                      return res ? `เครื่องที่ ${i + 1}: ${res}` : ''
-                    })
-                    .filter(Boolean)
-                    .join(' | ') || null
-                : itemResults[0]?.result ?? null
-
+            const first = notesByItem[items[0]?.id] ?? { diagnosis: '', resolution: '', result: '' }
             const res = await updateJob(job.id, {
-              diagnosis: summaryDiagnosis,
-              resolution: summaryResolution,
-              result: summaryResult,
-              itemResults,
-            } as Record<string, unknown>)
-
-            if (res.ok) toast.success('บันทึกผลการซ่อมครบทุกเครื่องแล้ว')
+              diagnosis: first.diagnosis.trim() || undefined,
+              resolution: first.resolution.trim() || undefined,
+              result: first.result.trim() || undefined,
+            })
+            if (res.ok) toast.success('บันทึกผลการซ่อมแล้ว')
             else toast.error(res.error)
           } finally {
             setSaving(false)
           }
         }}
       >
-        {items.map((it, idx) => {
+        {items.map((it) => {
           const entry = notesByItem[it.id] ?? {
             diagnosis: it.diagnosis ?? '',
             resolution: it.resolution ?? '',
             result: it.result ?? '',
           }
           const hasCustomResult = Boolean(entry.result && !REPAIR_RESULT_OPTIONS.includes(entry.result))
-
-          return (
-            <div
-              key={it.id}
-              className={cn(
-                'grid gap-3',
-                items.length > 1 && 'rounded-xl border border-border/80 bg-muted/20 p-3',
-              )}
-            >
-              {items.length > 1 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-1.5">
-                  <span className="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 text-xs font-bold text-primary">
-                    เครื่องที่ {idx + 1}: {it.machineType} ({formatBrandModel(it)})
-                  </span>
-                  <span className="text-[11px] text-muted-foreground">อาการ: {it.symptom}</span>
-                </div>
-              )}
-
-              {editable ? (
-                <>
-                  <Field label="ผลการตรวจสอบ" htmlFor={`diagnosis-${it.id}`}>
-                    <Textarea
-                      id={`diagnosis-${it.id}`}
-                      value={entry.diagnosis}
-                      onChange={(e) => updateField(it.id, 'diagnosis', e.target.value)}
-                      rows={2}
-                      placeholder="ระบุสาเหตุหรืออาการเสียที่ตรวจพบ..."
-                    />
-                  </Field>
-                  <Field label="วิธีแก้ไข" htmlFor={`resolution-${it.id}`}>
-                    <Textarea
-                      id={`resolution-${it.id}`}
-                      value={entry.resolution}
-                      onChange={(e) => updateField(it.id, 'resolution', e.target.value)}
-                      rows={2}
-                      placeholder="ระบุขั้นตอนการซ่อมหรือการเปลี่ยนอะไหล่..."
-                    />
-                  </Field>
-                  <Field label="ผลการซ่อม" htmlFor={`result-${it.id}`}>
-                    <select
-                      id={`result-${it.id}`}
-                      className="native-select"
-                      value={entry.result}
-                      onChange={(e) => updateField(it.id, 'result', e.target.value)}
-                    >
-                      <option value="">— เลือกผลการซ่อม —</option>
-                      {hasCustomResult && (
-                        <option value={entry.result}>{entry.result}</option>
-                      )}
-                      {REPAIR_RESULT_OPTIONS.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
-                </>
-              ) : (
-                <>
-                  <Item label="ผลการตรวจสอบ" value={it.diagnosis} />
-                  <Item label="วิธีแก้ไข" value={it.resolution} />
-                  <Item label="ผลการซ่อม" value={it.result} />
-                </>
-              )}
+          return editable ? (
+            <div key={it.id} className="grid gap-3">
+              <Field label="ผลการตรวจสอบ" htmlFor={`diagnosis-${it.id}`}>
+                <Textarea
+                  id={`diagnosis-${it.id}`}
+                  value={entry.diagnosis}
+                  onChange={(e) => updateField(it.id, 'diagnosis', e.target.value)}
+                  rows={2}
+                />
+              </Field>
+              <Field label="วิธีแก้ไข" htmlFor={`resolution-${it.id}`}>
+                <Textarea
+                  id={`resolution-${it.id}`}
+                  value={entry.resolution}
+                  onChange={(e) => updateField(it.id, 'resolution', e.target.value)}
+                  rows={2}
+                />
+              </Field>
+              <Field label="ผลการซ่อม" htmlFor={`result-${it.id}`}>
+                <select
+                  id={`result-${it.id}`}
+                  className="native-select"
+                  value={entry.result}
+                  onChange={(e) => updateField(it.id, 'result', e.target.value)}
+                >
+                  <option value="">— เลือกผลการซ่อม —</option>
+                  {hasCustomResult && <option value={entry.result}>{entry.result}</option>}
+                  {REPAIR_RESULT_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+          ) : (
+            <div key={it.id} className="grid gap-2">
+              <Item label="ผลการตรวจสอบ" value={it.diagnosis} />
+              <Item label="วิธีแก้ไข" value={it.resolution} />
+              <Item label="ผลการซ่อม" value={it.result} />
             </div>
           )
         })}
-
         {editable && (
           <Button type="submit" variant="outline" disabled={saving} className="no-print w-fit">
-            <Save /> {saving ? 'กำลังบันทึก...' : items.length > 1 ? 'บันทึกผลซ่อมทั้งหมด' : 'บันทึกผล'}
+            <Save /> {saving ? 'กำลังบันทึก...' : 'บันทึกผล'}
           </Button>
         )}
       </form>
@@ -2621,9 +2284,15 @@ function AssignPanel({ job }: { job: RepairJob }) {
         >
           <select name="tech" aria-label="เลือกช่าง" className="native-select" defaultValue={job.technicianId ?? ''}>
             <option value="">— เลือกช่าง —</option>
-            {techs.map((t) => <option key={t.id} value={t.id}>{t.fullName}</option>)}
+            {techs.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.fullName}
+              </option>
+            ))}
           </select>
-          <Button type="submit" className="h-11 md:h-10">มอบหมาย</Button>
+          <Button type="submit" className="h-11 md:h-10">
+            มอบหมาย
+          </Button>
         </form>
       ) : (
         <p className="text-sm">{job.technicianId ? profileName(job.technicianId) : 'ยังไม่มอบหมาย'}</p>
@@ -2632,658 +2301,71 @@ function AssignPanel({ job }: { job: RepairJob }) {
   )
 }
 
-function BarcodeScannerDialog({
-  open,
-  onOpenChange,
-  onDetected,
-}: {
-  open: boolean
-  onOpenChange: (v: boolean) => void
-  onDetected: (code: string) => void
-}) {
-  const videoRef = React.useRef<HTMLVideoElement | null>(null)
-  const [errorMsg, setErrorMsg] = React.useState<string | null>(null)
-  const [manualCode, setManualCode] = React.useState('')
+function EditCustomerDialog({ job, open, onOpenChange }: { job: RepairJob; open: boolean; onOpenChange: (v: boolean) => void }) {
+  const { updateJob } = useAppStore()
+  const [saving, setSaving] = React.useState(false)
+  const parsed = React.useMemo(() => parseThaiAddress((job as RepairJob & { address?: string }).address), [job])
+  const [addressDetail, setAddressDetail] = React.useState(parsed.addressDetail)
 
   React.useEffect(() => {
-    if (!open) {
-      setErrorMsg(null)
-      setManualCode('')
-      return
-    }
-
-    let stream: MediaStream | null = null
-    let timer: number | null = null
-    let cancelled = false
-
-    const startCamera = async () => {
-      try {
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          setErrorMsg('เบราว์เซอร์นี้ไม่รองรับการเปิดกล้อง สามารถใช้ปืนยิงบาร์โค้ดสแกนใส่ช่องด้านล่างได้ทันที')
-          return
-        }
-
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: 'environment' },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
-          audio: false,
-        })
-
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop())
-          return
-        }
-
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream
-          await videoRef.current.play().catch(() => {})
-        }
-
-        const BarcodeDetectorCtor = (
-          window as unknown as {
-            BarcodeDetector?: new (opts?: { formats?: string[] }) => {
-              detect: (source: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>
-            }
-          }
-        ).BarcodeDetector
-
-        if (!BarcodeDetectorCtor) {
-          setErrorMsg('อุปกรณ์นี้ไม่รองรับการอ่านบาร์โค้ดอัตโนมัติผ่านกล้อง กรุณาใช้ปืนยิงบาร์โค้ดหรือพิมพ์รหัสในช่องด้านล่าง')
-          return
-        }
-
-        const detector = new BarcodeDetectorCtor({
-          formats: ['code_128', 'code_39', 'code_93', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'qr_code', 'itf', 'codabar'],
-        })
-
-        timer = window.setInterval(async () => {
-          if (!videoRef.current || videoRef.current.readyState < 2) return
-          try {
-            const barcodes = await detector.detect(videoRef.current)
-            const found = barcodes.find((b) => b.rawValue && cleanSerialCode(b.rawValue))
-            if (found?.rawValue) {
-              const value = cleanSerialCode(found.rawValue)
-              if (timer) window.clearInterval(timer)
-              stream?.getTracks().forEach((t) => t.stop())
-              onDetected(value)
-              onOpenChange(false)
-            }
-          } catch {
-            // ignore frame error
-          }
-        }, 250)
-      } catch {
-        if (!cancelled) {
-          setErrorMsg('ไม่สามารถเข้าถึงกล้องได้ (กรุณาอนุญาตสิทธิ์กล้อง หรือใช้ปืนยิงบาร์โค้ดในช่องด้านล่าง)')
-        }
-      }
-    }
-
-    startCamera()
-
-    return () => {
-      cancelled = true
-      if (timer) window.clearInterval(timer)
-      if (stream) stream.getTracks().forEach((t) => t.stop())
-    }
-  }, [open, onDetected, onOpenChange])
+    if (open) setAddressDetail(parseThaiAddress((job as RepairJob & { address?: string }).address).addressDetail)
+  }, [open, job])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <ScanBarcode className="size-5 text-primary" /> สแกนบาร์โค้ด Serial No. เครื่อง
+          <DialogTitle>
+            แก้ไขข้อมูลลูกค้า · <JobNo>{job.jobNo}</JobNo>
           </DialogTitle>
-          <DialogDescription>
-            ส่องกล้องไปที่แถบบาร์โค้ดหรือ QR Code บนป้ายเนมเพลตของเครื่องซักผ้า/เครื่องใช้ไฟฟ้า (ระบบจะตัดคำนำหน้า S/N และ URL ให้อัตโนมัติ)
-          </DialogDescription>
         </DialogHeader>
-
-        <div className="grid gap-3">
-          <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-border bg-black">
-            <video ref={videoRef} playsInline muted className="size-full object-cover" />
-            {!errorMsg && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <div className="h-24 w-4/5 rounded-lg border-2 border-emerald-400 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
-              </div>
-            )}
-          </div>
-
-          {errorMsg && (
-            <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-              {errorMsg}
-            </p>
-          )}
-
-          <form
-            className="flex gap-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              const val = cleanSerialCode(manualCode)
-              if (!val) return
-              onDetected(val)
-              onOpenChange(false)
-            }}
-          >
-            <Input
-              autoFocus
-              value={manualCode}
-              onChange={(e) => setManualCode(e.target.value)}
-              placeholder="ยิงปืนสแกนบาร์โค้ด หรือพิมพ์ S/N ที่นี่..."
-              className="font-ticket"
-            />
-            <Button type="submit" disabled={!manualCode.trim()}>
-              ใช้รหัสนี้
-            </Button>
-          </form>
-        </div>
-
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-            ยกเลิก
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-interface EditableMachineItem {
-  id: string
-  machineType: string
-  brand: string
-  model: string
-  serialNo: string
-  symptom: string
-  details: string
-}
-
-function EditCustomerDialog({
-  job,
-  open,
-  onOpenChange,
-}: {
-  job: RepairJob
-  open: boolean
-  onOpenChange: (v: boolean) => void
-}) {
-  const { updateJob } = useAppStore()
-  const [thaiDb, setThaiDb] = React.useState<ThaiAddressEntry[]>([])
-  const [loadingThaiDb, setLoadingThaiDb] = React.useState(false)
-  const [saving, setSaving] = React.useState(false)
-  const [scanTargetIdx, setScanTargetIdx] = React.useState<number | null>(null)
-
-  const initialParsed = React.useMemo(() => parseThaiAddress(job.address), [job.address])
-  const [addressDetail, setAddressDetail] = React.useState(initialParsed.addressDetail)
-  const [province, setProvince] = React.useState(initialParsed.province)
-  const [amphoe, setAmphoe] = React.useState(initialParsed.amphoe)
-  const [district, setDistrict] = React.useState(initialParsed.district)
-  const [zipcode, setZipcode] = React.useState(initialParsed.zipcode)
-  const [editItems, setEditItems] = React.useState<EditableMachineItem[]>([])
-
-  React.useEffect(() => {
-    if (!open) return
-    const parsed = parseThaiAddress(job.address)
-    setAddressDetail(parsed.addressDetail)
-    setProvince(parsed.province)
-    setAmphoe(parsed.amphoe)
-    setDistrict(parsed.district)
-    setZipcode(parsed.zipcode)
-
-    const currentItems = getJobItems(job).map((it) => ({
-      id: it.id,
-      machineType: it.machineType === '—' ? '' : it.machineType,
-      brand: it.brand === '-' ? '' : it.brand,
-      model: cleanModel(it.model),
-      serialNo: it.serialNo === '-' ? '' : (it.serialNo || ''),
-      symptom: it.symptom === '—' ? '' : it.symptom,
-      details: it.details || '',
-    }))
-    setEditItems(currentItems)
-
-    if (thaiDb.length > 0) return
-    let active = true
-    setLoadingThaiDb(true)
-    fetch('https://raw.githubusercontent.com/earthchie/jquery.Thailand.js/master/jquery.Thailand.js/database/raw_database/raw_database.json')
-      .then((res) => res.json())
-      .then((data: ThaiAddressEntry[]) => {
-        if (!active) return
-        setThaiDb(data)
-        setLoadingThaiDb(false)
-      })
-      .catch(() => {
-        if (!active) return
-        setLoadingThaiDb(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [open, job, thaiDb.length])
-
-  const provinces = React.useMemo(() => {
-    const set = new Set(thaiDb.map((d) => d.province))
-    if (province && province !== UNKNOWN_VALUE) set.add(province)
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'))
-  }, [thaiDb, province])
-
-  const amphoes = React.useMemo(() => {
-    if (!province || province === UNKNOWN_VALUE) return []
-    const set = new Set(thaiDb.filter((d) => d.province === province).map((d) => d.amphoe))
-    if (amphoe && amphoe !== UNKNOWN_VALUE) set.add(amphoe)
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'))
-  }, [thaiDb, province, amphoe])
-
-  const districts = React.useMemo(() => {
-    if (!province || province === UNKNOWN_VALUE || !amphoe || amphoe === UNKNOWN_VALUE) return []
-    const list = thaiDb
-      .filter((d) => d.province === province && d.amphoe === amphoe)
-      .sort((a, b) => a.district.localeCompare(b.district, 'th'))
-    if (district && district !== UNKNOWN_VALUE && !list.some((d) => d.district === district)) {
-      list.unshift({ district, amphoe, province, zipcode })
-    }
-    return list
-  }, [thaiDb, province, amphoe, district, zipcode])
-
-  const handleDistrictChange = (selectedDistrict: string) => {
-    setDistrict(selectedDistrict)
-    if (!selectedDistrict || selectedDistrict === UNKNOWN_VALUE) {
-      setZipcode('')
-      return
-    }
-    const found = districts.find((d) => d.district === selectedDistrict)
-    if (found && found.zipcode) {
-      setZipcode(String(found.zipcode))
-    }
-  }
-
-  const updateEditItem = (index: number, field: keyof EditableMachineItem, value: string) => {
-    setEditItems((prev) =>
-      prev.map((item, idx) => (idx === index ? { ...item, [field]: value } : item)),
-    )
-  }
-
-  const addEditItem = () => {
-    const first = editItems[0]
-    setEditItems((prev) => [
-      ...prev,
-      {
-        id: `new-${Date.now()}-${prev.length}`,
-        machineType: first?.machineType || '',
-        brand: first?.brand || '',
-        model: '',
-        serialNo: '',
-        symptom: '',
-        details: '',
-      },
-    ])
-  }
-
-  const removeEditItem = (index: number) => {
-    if (editItems.length <= 1) return
-    setEditItems((prev) => prev.filter((_, idx) => idx !== index))
-  }
-
-  return (
-    <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>แก้ไขข้อมูลลูกค้าและเครื่องซ่อม</DialogTitle>
-            <DialogDescription>
-              ปรับปรุงรายละเอียดข้อมูลลูกค้า วันนัดหมาย และเพิ่ม/แก้ไขเครื่องซ่อมสำหรับใบงาน <JobNo>{job.jobNo}</JobNo>
-            </DialogDescription>
-          </DialogHeader>
-          <form
-            className="grid gap-3"
-            onSubmit={async (e) => {
-              e.preventDefault()
+        <form
+          className="grid gap-3"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            setSaving(true)
+            try {
               const f = new FormData(e.currentTarget)
               const rawAppt = String(f.get('appointmentAt') || '').trim()
-              const appointmentAt = rawAppt ? new Date(rawAppt).toISOString() : undefined
-
-              const validProvince = province && province !== UNKNOWN_VALUE ? province : ''
-              const validAmphoe = amphoe && amphoe !== UNKNOWN_VALUE ? amphoe : ''
-              const validDistrict = district && district !== UNKNOWN_VALUE ? district : ''
-
-              const isBkk = validProvince === 'กรุงเทพมหานคร'
-              const subdistrictPrefix = isBkk ? 'แขวง' : 'ต.'
-              const districtPrefix = isBkk ? 'เขต' : 'อ.'
-              const provincePrefix = isBkk ? '' : 'จ.'
-
-              const fullAddress = [
-                addressDetail.trim(),
-                validDistrict ? `${subdistrictPrefix}${validDistrict}` : '',
-                validAmphoe ? `${districtPrefix}${validAmphoe}` : '',
-                validProvince ? `${provincePrefix}${validProvince}` : '',
-                zipcode.trim(),
-              ]
-                .filter(Boolean)
-                .join(' ')
-
-              if (!addressDetail.trim() && !validProvince) {
-                return toast.error('กรุณากรอกที่อยู่หรือสถานที่ติดตั้ง')
-              }
-
-              if (editItems.length === 0) {
-                return toast.error('ต้องมีรายการเครื่องซ่อมอย่างน้อย 1 เครื่อง')
-              }
-
-              for (let i = 0; i < editItems.length; i++) {
-                const it = editItems[i]
-                if (!it.machineType.trim() || !it.brand.trim() || !it.symptom.trim()) {
-                  return toast.error(`กรุณากรอกประเภทเครื่อง ยี่ห้อ และอาการเสียของเครื่องที่ ${i + 1} ให้ครบถ้วน`)
-                }
-              }
-
-              const firstItem = editItems[0]
-              const autoScheduled =
-                Boolean(appointmentAt) &&
-                (job.status === 'WAITING_ASSIGN' || job.status === 'ASSIGNED')
-
-              setSaving(true)
-              try {
-                const res = await updateJob(job.id, {
-                  customerName: String(f.get('customerName')),
-                  phone: String(f.get('phone')),
-                  contactName: String(f.get('contactName') || ''),
-                  address: fullAddress,
-                  urgency: String(f.get('urgency') || job.urgency) as Urgency,
-                  appointmentAt,
-                  ...(autoScheduled ? { status: 'SCHEDULED' as JobStatus } : {}),
-                  machineType: firstItem.machineType.trim(),
-                  brand: firstItem.brand.trim(),
-                  model: firstItem.model.trim(),
-                  serialNo: cleanSerialCode(firstItem.serialNo),
-                  symptom: firstItem.symptom.trim(),
-                  details: firstItem.details.trim(),
-                  note: String(f.get('note') || ''),
-                  items: editItems.map((it) => ({
-                    id: it.id,
-                    applianceType: it.machineType.trim(),
-                    brand: it.brand.trim(),
-                    model: it.model.trim(),
-                    serialNumber: cleanSerialCode(it.serialNo) || null,
-                    symptom: it.symptom.trim(),
-                    details: it.details.trim() || null,
-                  })),
-                } as Record<string, unknown>)
-                if (!res.ok) return toast.error(res.error)
-                toast.success(
-                  autoScheduled
-                    ? `บันทึกการแก้ไขและเปลี่ยนเป็น “${STATUS_LABEL.SCHEDULED}” แล้ว`
-                    : `บันทึกการแก้ไขข้อมูลเรียบร้อยแล้ว (${editItems.length} เครื่อง)`,
-                )
-                onOpenChange(false)
-              } finally {
-                setSaving(false)
-              }
-            }}
-          >
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="ชื่อลูกค้า" htmlFor="customerName" required>
-                <Input id="customerName" name="customerName" defaultValue={job.customerName} required />
-              </Field>
-              <Field label="เบอร์โทรศัพท์" htmlFor="phone" required>
-                <Input id="phone" name="phone" defaultValue={job.phone} required />
-              </Field>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <Field label="ผู้ติดต่อ" htmlFor="contactName">
-                <Input id="contactName" name="contactName" defaultValue={job.contactName || ''} />
-              </Field>
-              <Field label="ระดับความเร่งด่วน" htmlFor="urgency">
-                <select id="urgency" name="urgency" className="native-select" defaultValue={job.urgency}>
-                  {(Object.keys(URGENCY_LABEL) as Urgency[]).map((u) => (
-                    <option key={u} value={u}>
-                      {URGENCY_LABEL[u]}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="วันที่นัดหมาย" htmlFor="appointmentAt">
-                <Input
-                  id="appointmentAt"
-                  name="appointmentAt"
-                  type="datetime-local"
-                  defaultValue={toLocalDateTimeInput(job.appointmentAt)}
-                />
-              </Field>
-            </div>
-
-            <Field label="บ้านเลขที่ / ซอย / ถนน / ชื่อสถานที่" htmlFor="edit-addressDetail">
-              <Input
-                id="edit-addressDetail"
-                value={addressDetail}
-                onChange={(e) => setAddressDetail(e.target.value)}
-                placeholder="เช่น 123/4 หมู่ 2 ถ.เพชรเกษม"
-              />
-            </Field>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="จังหวัด" htmlFor="edit-province">
-                <select
-                  id="edit-province"
-                  className="native-select"
-                  value={province}
-                  disabled={loadingThaiDb}
-                  onChange={(e) => {
-                    const val = e.target.value
-                    setProvince(val)
-                    setAmphoe(UNKNOWN_VALUE)
-                    setDistrict(UNKNOWN_VALUE)
-                    setZipcode('')
-                  }}
-                >
-                  <option value={UNKNOWN_VALUE}>— ไม่ทราบข้อมูล / ข้าม —</option>
-                  {provinces.map((p) => (
-                    <option key={p} value={p}>{p}</option>
-                  ))}
-                </select>
-              </Field>
-
-              <Field label="อำเภอ / เขต" htmlFor="edit-amphoe">
-                <select
-                  id="edit-amphoe"
-                  className="native-select"
-                  value={amphoe}
-                  disabled={loadingThaiDb}
-                  onChange={(e) => {
-                    const val = e.target.value
-                    setAmphoe(val)
-                    setDistrict(UNKNOWN_VALUE)
-                    setZipcode('')
-                  }}
-                >
-                  <option value={UNKNOWN_VALUE}>— ไม่ทราบข้อมูล / ข้าม —</option>
-                  {amphoes.map((a) => (
-                    <option key={a} value={a}>{a}</option>
-                  ))}
-                </select>
-              </Field>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="ตำบล / แขวง" htmlFor="edit-district">
-                <select
-                  id="edit-district"
-                  className="native-select"
-                  value={district}
-                  disabled={loadingThaiDb}
-                  onChange={(e) => handleDistrictChange(e.target.value)}
-                >
-                  <option value={UNKNOWN_VALUE}>— ไม่ทราบข้อมูล / ข้าม —</option>
-                  {districts.map((d, idx) => (
-                    <option key={`${d.district}-${idx}`} value={d.district}>
-                      {d.district}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-
-              <Field label="รหัสไปรษณีย์" htmlFor="edit-zipcode">
-                <Input
-                  id="edit-zipcode"
-                  className="font-ticket"
-                  value={zipcode}
-                  onChange={(e) => setZipcode(e.target.value)}
-                  placeholder="รหัสไปรษณีย์ (ถ้าทราบ)"
-                />
-              </Field>
-            </div>
-
-            <div className="mt-2 border-t border-border pt-3">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <p className="text-sm font-bold text-foreground">
-                  รายการเครื่องซ่อม ({editItems.length} เครื่อง)
-                </p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={addEditItem}
-                  className="h-8 text-xs font-semibold"
-                >
-                  <Plus className="mr-1 size-3.5" /> เพิ่มเครื่องซ่อม
-                </Button>
-              </div>
-
-              <div className="grid gap-3">
-                {editItems.map((it, idx) => (
-                  <div
-                    key={it.id}
-                    className="grid gap-2.5 rounded-xl border border-border bg-muted/30 p-3"
-                  >
-                    <div className="flex items-center justify-between border-b border-border/60 pb-1.5">
-                      <span className="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 text-xs font-bold text-primary">
-                        เครื่องที่ {idx + 1}
-                      </span>
-                      {editItems.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => removeEditItem(idx)}
-                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-destructive hover:bg-destructive/10"
-                        >
-                          <Trash2 className="size-3.5" /> ลบเครื่องนี้
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="grid gap-2.5 sm:grid-cols-2">
-                      <Field label="ประเภทเครื่อง" htmlFor={`edit-machineType-${idx}`} required>
-                        <Input
-                          id={`edit-machineType-${idx}`}
-                          value={it.machineType}
-                          onChange={(e) => updateEditItem(idx, 'machineType', e.target.value)}
-                          placeholder="เช่น เครื่องซักฝาบน, เครื่องอบผ้า"
-                          required
-                        />
-                      </Field>
-                      <Field label="ยี่ห้อ" htmlFor={`edit-brand-${idx}`} required>
-                        <Input
-                          id={`edit-brand-${idx}`}
-                          value={it.brand}
-                          onChange={(e) => updateEditItem(idx, 'brand', e.target.value)}
-                          placeholder="เช่น LG, Electrolux, Samsung"
-                          required
-                        />
-                      </Field>
-                    </div>
-
-                    <div className="grid gap-2.5 sm:grid-cols-2">
-                      <Field label="รุ่น (ถ้ามี)" htmlFor={`edit-model-${idx}`}>
-                        <Input
-                          id={`edit-model-${idx}`}
-                          value={it.model}
-                          onChange={(e) => updateEditItem(idx, 'model', e.target.value)}
-                        />
-                      </Field>
-                      <Field label="Serial No. (สแกนบาร์โค้ดได้)" htmlFor={`edit-serialNo-${idx}`}>
-                        <div className="flex items-center gap-1.5">
-                          <Input
-                            id={`edit-serialNo-${idx}`}
-                            value={it.serialNo}
-                            onChange={(e) => updateEditItem(idx, 'serialNo', e.target.value)}
-                            placeholder="พิมพ์หรือสแกน S/N"
-                            className="font-ticket flex-1"
-                          />
-                          {it.serialNo && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => updateEditItem(idx, 'serialNo', '')}
-                              className="shrink-0 text-muted-foreground hover:text-foreground"
-                              title="ล้างรหัส S/N"
-                            >
-                              <X className="size-4" />
-                            </Button>
-                          )}
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="icon"
-                            onClick={() => setScanTargetIdx(idx)}
-                            className="shrink-0 border-primary/40 text-primary hover:bg-primary/10"
-                            title="เปิดกล้องสแกนบาร์โค้ด Serial No."
-                          >
-                            <ScanBarcode className="size-4" />
-                          </Button>
-                        </div>
-                      </Field>
-                    </div>
-
-                    <Field label="อาการเสีย" htmlFor={`edit-symptom-${idx}`} required>
-                      <Textarea
-                        id={`edit-symptom-${idx}`}
-                        value={it.symptom}
-                        onChange={(e) => updateEditItem(idx, 'symptom', e.target.value)}
-                        rows={2}
-                        required
-                      />
-                    </Field>
-
-                    <Field label="รายละเอียดเพิ่มเติม" htmlFor={`edit-details-${idx}`}>
-                      <Input
-                        id={`edit-details-${idx}`}
-                        value={it.details}
-                        onChange={(e) => updateEditItem(idx, 'details', e.target.value)}
-                      />
-                    </Field>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <Field label="หมายเหตุใบงาน" htmlFor="note">
-              <Input id="note" name="note" defaultValue={job.note || ''} />
-            </Field>
-
-            <DialogFooter className="mt-2">
-              <Button type="submit" disabled={saving}>
-                {saving ? 'กำลังบันทึก...' : 'บันทึกการเปลี่ยนแปลง'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      <BarcodeScannerDialog
-        open={scanTargetIdx !== null}
-        onOpenChange={(v) => {
-          if (!v) setScanTargetIdx(null)
-        }}
-        onDetected={(code) => {
-          if (scanTargetIdx !== null) {
-            updateEditItem(scanTargetIdx, 'serialNo', code)
-            toast.success(`สแกน Serial No. สำเร็จ: ${code}`)
-          }
-        }}
-      />
-    </>
+              const res = await updateJob(job.id, {
+                customerName: String(f.get('customerName')),
+                phone: String(f.get('phone')),
+                address: addressDetail.trim(),
+                appointmentAt: rawAppt ? new Date(rawAppt).toISOString() : undefined,
+              } as Record<string, unknown>)
+              if (!res.ok) return toast.error(res.error)
+              toast.success('บันทึกการแก้ไขแล้ว')
+              onOpenChange(false)
+            } finally {
+              setSaving(false)
+            }
+          }}
+        >
+          <Field label="ชื่อลูกค้า" htmlFor="customerName" required>
+            <Input id="customerName" name="customerName" defaultValue={job.customerName} required />
+          </Field>
+          <Field label="เบอร์โทรศัพท์" htmlFor="phone" required>
+            <Input id="phone" name="phone" defaultValue={job.phone} required />
+          </Field>
+          <Field label="ที่อยู่" htmlFor="edit-addressDetail">
+            <Input id="edit-addressDetail" value={addressDetail} onChange={(e) => setAddressDetail(e.target.value)} />
+          </Field>
+          <Field label="วันที่นัดหมาย" htmlFor="appointmentAt">
+            <Input
+              id="appointmentAt"
+              name="appointmentAt"
+              type="datetime-local"
+              defaultValue={toLocalDateTimeInput((job as RepairJob & { appointmentAt?: string }).appointmentAt)}
+            />
+          </Field>
+          <DialogFooter>
+            <Button type="submit" disabled={saving}>
+              {saving ? 'กำลังบันทึก...' : 'บันทึก'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -3300,65 +2382,8 @@ function CompleteJobDialog({
   isClosing: boolean
   setIsClosing: React.Dispatch<React.SetStateAction<boolean>>
 }) {
-  const { changeStatus, updateJob } = useAppStore()
-  const [closeType, setCloseType] = React.useState<'REPAIRED' | 'NO_FAULT'>('REPAIRED')
-  const [warrantyMonths, setWarrantyMonths] = React.useState<number>(3)
-  const [inspectionFee, setInspectionFee] = React.useState<string>('0')
+  const { changeStatus } = useAppStore()
   const [closeNote, setCloseNote] = React.useState('')
-
-  React.useEffect(() => {
-    if (!open) {
-      setCloseType('REPAIRED')
-      setWarrantyMonths(3)
-      setInspectionFee('0')
-      setCloseNote('')
-    }
-  }, [open])
-
-  const effectiveWarrantyMonths = closeType === 'NO_FAULT' ? 0 : warrantyMonths
-
-  const warrantyExpiresAt = React.useMemo(() => {
-    if (effectiveWarrantyMonths <= 0) return null
-    const d = new Date()
-    d.setMonth(d.getMonth() + effectiveWarrantyMonths)
-    return d.toISOString()
-  }, [effectiveWarrantyMonths])
-
-  const handleConfirmComplete = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (isClosing) return
-    setIsClosing(true)
-    try {
-      const feeNum = closeType === 'NO_FAULT' ? Math.max(0, Number(inspectionFee) || 0) : 0
-      const updateRes = await updateJob(job.id, {
-        close_type: closeType,
-        warranty_months: effectiveWarrantyMonths,
-        warranty_expires_at: warrantyExpiresAt,
-        inspection_fee: feeNum,
-      } as Record<string, unknown>)
-
-      if (!updateRes.ok) {
-        toast.error(updateRes.error)
-        return
-      }
-
-      const summaryNote =
-        closeType === 'NO_FAULT'
-          ? `ปิดงาน (เครื่องไม่เสีย)${feeNum > 0 ? ` · ค่าตรวจเช็ก ${feeNum.toLocaleString('th-TH')} บาท` : ''}${closeNote.trim() ? ` · ${closeNote.trim()}` : ''}`
-          : `ปิดงาน (ซ่อมสำเร็จ) · รับประกัน ${effectiveWarrantyMonths} เดือน${closeNote.trim() ? ` · ${closeNote.trim()}` : ''}`
-
-      const res = await changeStatus(job.id, 'COMPLETED', summaryNote)
-      if (!res.ok) {
-        toast.error(res.error)
-        return
-      }
-
-      toast.success(`ปิดใบงาน ${job.jobNo} เรียบร้อยแล้ว`)
-      onOpenChange(false)
-    } finally {
-      setIsClosing(false)
-    }
-  }
 
   return (
     <Dialog open={open} onOpenChange={(v) => !isClosing && onOpenChange(v)}>
@@ -3367,96 +2392,28 @@ function CompleteJobDialog({
           <DialogTitle>
             ยืนยันปิดงาน <JobNo>{job.jobNo}</JobNo>
           </DialogTitle>
-          <DialogDescription>
-            เลือกประเภทการปิดงานและระยะเวลารับประกันก่อนเปลี่ยนสถานะเป็น “{STATUS_LABEL.COMPLETED}”
-          </DialogDescription>
         </DialogHeader>
-
-        <form className="grid gap-4" onSubmit={handleConfirmComplete}>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setCloseType('REPAIRED')}
-              className={cn(
-                'rounded-xl border p-3 text-left text-xs transition-colors',
-                closeType === 'REPAIRED'
-                  ? 'border-primary bg-primary/10 font-bold text-primary'
-                  : 'border-border bg-muted/30 text-muted-foreground hover:bg-muted',
-              )}
-            >
-              <p className="text-sm">ซ่อมเสร็จ / เปลี่ยนอะไหล่</p>
-              <p className="mt-0.5 text-[11px] font-normal">ระบุระยะเวลารับประกันได้</p>
-            </button>
-            <button
-              type="button"
-              onClick={() => setCloseType('NO_FAULT')}
-              className={cn(
-                'rounded-xl border p-3 text-left text-xs transition-colors',
-                closeType === 'NO_FAULT'
-                  ? 'border-amber-500 bg-amber-50 font-bold text-amber-900'
-                  : 'border-border bg-muted/30 text-muted-foreground hover:bg-muted',
-              )}
-            >
-              <p className="text-sm">เครื่องไม่เสีย / ตรวจเช็ก</p>
-              <p className="mt-0.5 text-[11px] font-normal">ไม่มีประกัน (0 เดือน)</p>
-            </button>
-          </div>
-
-          {closeType === 'REPAIRED' ? (
-            <Field label="ระยะเวลารับประกันงานซ่อม" htmlFor="warranty-months">
-              <select
-                id="warranty-months"
-                className="native-select"
-                value={warrantyMonths}
-                onChange={(e) => setWarrantyMonths(Number(e.target.value))}
-              >
-                <option value={0}>ไม่มีประกัน (0 เดือน)</option>
-                <option value={1}>1 เดือน</option>
-                <option value={3}>3 เดือน</option>
-                <option value={6}>6 เดือน</option>
-                <option value={12}>12 เดือน</option>
-              </select>
-              {warrantyExpiresAt && (
-                <p className="mt-1 text-[11px] text-emerald-700">
-                  หมดประกันวันที่{' '}
-                  {new Date(warrantyExpiresAt).toLocaleDateString('th-TH', {
-                    day: 'numeric',
-                    month: 'short',
-                    year: 'numeric',
-                  })}
-                </p>
-              )}
-            </Field>
-          ) : (
-            <Field label="ค่าตรวจเช็ก (บาท)" htmlFor="inspection-fee">
-              <Input
-                id="inspection-fee"
-                type="number"
-                min={0}
-                value={inspectionFee}
-                onChange={(e) => setInspectionFee(e.target.value)}
-                placeholder="เช่น 300"
-              />
-            </Field>
-          )}
-
-          <Field label="หมายเหตุการปิดงาน (ถ้ามี)" htmlFor="close-note">
-            <Textarea
-              id="close-note"
-              rows={2}
-              value={closeNote}
-              onChange={(e) => setCloseNote(e.target.value)}
-              placeholder="เช่น ทดสอบปั่นแห้งผ่านปกติ ส่งมอบเครื่องแล้ว"
-            />
+        <form
+          className="grid gap-4"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            if (isClosing) return
+            setIsClosing(true)
+            try {
+              const res = await changeStatus(job.id, 'COMPLETED', closeNote.trim() || 'ปิดงานเรียบร้อย')
+              if (!res.ok) return toast.error(res.error)
+              toast.success(`ปิดใบงาน ${job.jobNo} เรียบร้อยแล้ว`)
+              onOpenChange(false)
+            } finally {
+              setIsClosing(false)
+            }
+          }}
+        >
+          <Field label="หมายเหตุการปิดงาน" htmlFor="close-note">
+            <Textarea id="close-note" rows={2} value={closeNote} onChange={(e) => setCloseNote(e.target.value)} />
           </Field>
-
-          <DialogFooter className="gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={isClosing}
-              onClick={() => onOpenChange(false)}
-            >
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={isClosing} onClick={() => onOpenChange(false)}>
               ยกเลิก
             </Button>
             <Button type="submit" disabled={isClosing}>
@@ -3469,34 +2426,18 @@ function CompleteJobDialog({
   )
 }
 
-function CancelJobDialog({
-  job,
-  open,
-  onOpenChange,
-}: {
-  job: RepairJob
-  open: boolean
-  onOpenChange: (v: boolean) => void
-}) {
+function CancelJobDialog({ job, open, onOpenChange }: { job: RepairJob; open: boolean; onOpenChange: (v: boolean) => void }) {
   const { changeStatus } = useAppStore()
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
-
-  React.useEffect(() => {
-    if (!open) {
-      setReason('')
-      setSubmitting(false)
-    }
-  }, [open])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>ยกเลิกใบงาน <JobNo>{job.jobNo}</JobNo></DialogTitle>
-          <DialogDescription>
-            กรุณาระบุเหตุผลการยกเลิกงานซ่อม เพื่อบันทึกไว้ในประวัติการทำงาน
-          </DialogDescription>
+          <DialogTitle>
+            ยกเลิกใบงาน <JobNo>{job.jobNo}</JobNo>
+          </DialogTitle>
         </DialogHeader>
         <form
           className="grid gap-4"
@@ -3508,7 +2449,7 @@ function CancelJobDialog({
             try {
               const res = await changeStatus(job.id, 'CANCELLED', trimmed)
               if (!res.ok) return toast.error(res.error)
-              toast.success(`เปลี่ยนสถานะเป็น “${STATUS_LABEL.CANCELLED}” แล้ว`)
+              toast.success('ยกเลิกใบงานแล้ว')
               onOpenChange(false)
             } finally {
               setSubmitting(false)
@@ -3516,15 +2457,7 @@ function CancelJobDialog({
           }}
         >
           <Field label="เหตุผลการยกเลิก" htmlFor="cancel-reason" required>
-            <Textarea
-              id="cancel-reason"
-              rows={3}
-              autoFocus
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="เช่น ลูกค้าแจ้งยกเลิกซ่อม / ซื้อเครื่องใหม่แล้ว"
-              required
-            />
+            <Textarea id="cancel-reason" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} required />
           </Field>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
@@ -3540,15 +2473,7 @@ function CancelJobDialog({
   )
 }
 
-function IssuePartDialog({
-  job,
-  open,
-  onOpenChange,
-}: {
-  job: RepairJob
-  open: boolean
-  onOpenChange: (v: boolean) => void
-}) {
+function IssuePartDialog({ job, open, onOpenChange }: { job: RepairJob; open: boolean; onOpenChange: (v: boolean) => void }) {
   const { inventory, moveStock } = useAppStore()
   const [partId, setPartId] = React.useState('')
   const item = inventory.find((i) => i.id === partId)
@@ -3556,8 +2481,9 @@ function IssuePartDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>เบิกอะไหล่สำหรับ <JobNo>{job.jobNo}</JobNo></DialogTitle>
-          <DialogDescription>ระบบจะตัดสต๊อกและผูกรายการกับใบงานนี้ เบิกเกินยอดคงเหลือไม่ได้</DialogDescription>
+          <DialogTitle>
+            เบิกอะไหล่สำหรับ <JobNo>{job.jobNo}</JobNo>
+          </DialogTitle>
         </DialogHeader>
         <form
           className="grid gap-4"
@@ -3566,26 +2492,42 @@ function IssuePartDialog({
             const qty = Number(new FormData(e.currentTarget).get('qty'))
             const res = await moveStock({ partId, type: 'OUT', qty, jobId: job.id })
             if (!res.ok) return toast.error(res.error)
-            toast.success(`เบิก ${item?.name} × ${qty} แล้ว คงเหลือ ${res.value.balanceAfter}`)
+            toast.success(`เบิก ${item?.name} × ${qty} แล้ว`)
             setPartId('')
             onOpenChange(false)
           }}
         >
           <Field label="อะไหล่" htmlFor="issue-part">
-            <select id="issue-part" className="native-select" value={partId} onChange={(e) => setPartId(e.target.value)} required>
+            <select
+              id="issue-part"
+              className="native-select"
+              value={partId}
+              onChange={(e) => setPartId(e.target.value)}
+              required
+            >
               <option value="">— เลือกอะไหล่ —</option>
               {inventory.map((i) => (
-                <option key={i.id} value={i.id} disabled={i.onHand === 0}>
-                  {i.code} · {i.name} (คงเหลือ {i.onHand})
+                <option key={i.id} value={i.id} disabled={(i.onHand ?? i.qty) === 0}>
+                  {i.code} · {i.name} (คงเหลือ {i.onHand ?? i.qty})
                 </option>
               ))}
             </select>
           </Field>
-          <Field label="จำนวน" htmlFor="issue-qty" hint={item ? `คงเหลือ ${item.onHand} ${item.unit}` : undefined}>
-            <Input id="issue-qty" name="qty" type="number" min={1} max={item?.onHand} defaultValue={1} inputMode="numeric" className="h-11" required />
+          <Field label="จำนวน" htmlFor="issue-qty">
+            <Input
+              id="issue-qty"
+              name="qty"
+              type="number"
+              min={1}
+              max={item?.onHand ?? item?.qty}
+              defaultValue={1}
+              required
+            />
           </Field>
           <DialogFooter>
-            <Button type="submit" size="lg" disabled={!partId}>ยืนยันการเบิก</Button>
+            <Button type="submit" size="lg" disabled={!partId}>
+              ยืนยันการเบิก
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>
