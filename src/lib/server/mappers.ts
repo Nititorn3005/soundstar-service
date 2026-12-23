@@ -8,6 +8,7 @@ import type {
   JobStatus,
   Profile,
   RepairJob,
+  ReturnReason,
   Role,
   TxType,
   Urgency,
@@ -20,6 +21,13 @@ const str = (v: unknown) => (v == null ? undefined : String(v))
 const cleanNote = (v: unknown) => {
   const s = str(v)?.trim()
   return s && s !== '-' ? s : undefined
+}
+
+function toReturnReason(v: unknown): ReturnReason | undefined {
+  const s = String(v ?? '').trim().toUpperCase()
+  if (s === 'REPAIR_DONE' || s === 'COMPLETED') return 'REPAIR_DONE'
+  if (s === 'NOT_APPROVED' || s === 'REJECTED') return 'NOT_APPROVED'
+  return undefined
 }
 
 export type WarrantyStatus = 'AUTO' | 'IN_WARRANTY' | 'OUT_OF_WARRANTY' | 'UNSPECIFIED'
@@ -56,14 +64,16 @@ export function toProfile(r: Row): Profile {
 }
 
 export function toCompany(r: Row | null | undefined): Company {
+  const phones = r?.phone ?? ''
   return {
     id: r?.id,
     nameTh: r?.name ?? 'บริษัท หาดใหญ่ซาวด์สตาร์ จำกัด',
     nameEn: r?.name_en ?? 'Hatyai Soundstar Co., Ltd.',
     address: r?.address ?? '',
-    phones: r?.phone ?? '',
+    phone: phones,
+    phones,
     taxId: str(r?.tax_id) || undefined,
-  }
+  } as Company
 }
 
 export function toItem(r: Row, showCost: boolean): InventoryItem {
@@ -250,6 +260,8 @@ export function toJob(r: Row, parts: JobPart[]): RepairJob {
   const baseBm = splitBrandModel(r)
   const history = mergeJobHistory(r)
   const items = mapJobItems(r, baseBm)
+  const repairApprovedAt = str(r.repair_approved_at ?? r.repairApprovedAt)
+  const returnReason = toReturnReason(r.return_reason ?? r.returnReason)
 
   return {
     id: r.id,
@@ -274,6 +286,10 @@ export function toJob(r: Row, parts: JobPart[]): RepairJob {
     diagnosis: cleanNote(r.diagnosis),
     resolution: cleanNote(r.resolution),
     result: cleanNote(r.result),
+    repairApprovedAt,
+    repair_approved_at: repairApprovedAt,
+    returnReason,
+    return_reason: returnReason,
     photos: Array.isArray(r.repair_job_photos) ? r.repair_job_photos.length : 0,
     history,
     parts,
