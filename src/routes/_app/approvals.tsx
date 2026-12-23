@@ -27,11 +27,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import {
-  STATUS_LABEL,
-  fmtDateTime,
-  type RepairJob,
-} from '@/lib/domain'
+import { STATUS_LABEL, fmtDateTime, type RepairJob } from '@/lib/domain'
 import { useAppStore } from '@/lib/store'
 import { cn } from '@/lib/utils'
 
@@ -44,6 +40,16 @@ export const Route = createFileRoute('/_app/approvals')({
 
 type MainTab = 'QUOTE' | 'COMPLETION'
 type QuoteFilterTab = 'ALL' | 'WAITING_APPROVAL' | 'WAITING_PARTS' | 'OVERDUE' | 'APPROVED'
+
+type JobApprovalFields = RepairJob & {
+  status?: string
+  repairApprovedAt?: string | null
+  repair_approved_at?: string | null
+  completionRequestedAt?: string | null
+  completion_requested_at?: string | null
+  returnReason?: string | null
+  return_reason?: string | null
+}
 
 const REJECT_REASONS = [
   'ราคาสูงเกินไป',
@@ -73,25 +79,20 @@ function fmtMoney(n: number): string {
 }
 
 function isJobApprovedForRepair(job: RepairJob): boolean {
-  const j = job as RepairJob & { repairApprovedAt?: string; repair_approved_at?: string }
+  const j = job as JobApprovalFields
   return Boolean(j.repairApprovedAt || j.repair_approved_at)
 }
 
 function isPendingCompletionApproval(job: RepairJob): boolean {
-  const j = job as RepairJob & {
-    status?: string
-    completionRequestedAt?: string | null
-    completion_requested_at?: string | null
-  }
-  if (j.status === 'PENDING_COMPLETION') return true
   if (job.status === 'COMPLETED' || job.status === 'CANCELLED') return false
+  const j = job as JobApprovalFields
+  if (j.status === 'PENDING_COMPLETION') return true
   return Boolean(j.completionRequestedAt || j.completion_requested_at)
 }
 
 function ApprovalsPage() {
   const { jobs, inventory, updateJob, changeStatus, profileName, currentUser } = useAppStore()
 
-  // เฉพาะผู้ดูแลระบบ (ADMIN) หรือผู้ที่ผู้ดูแลระบบอนุญาต (can_approve) เท่านั้นที่อนุมัติงานได้
   const canApprove =
     currentUser?.role === 'ADMIN' ||
     Boolean((currentUser as { canApprove?: boolean; can_approve?: boolean } | null)?.canApprove) ||
@@ -103,35 +104,33 @@ function ApprovalsPage() {
   const [copiedId, setCopiedId] = React.useState<string | null>(null)
   const [updatingId, setUpdatingId] = React.useState<string | null>(null)
 
-  // State สำหรับ Popup ถามเหตุผลเมื่อกด "ไม่ซ่อม" (แท็บ Quote)
   const [rejectTarget, setRejectTarget] = React.useState<RepairJob | null>(null)
   const [rejectReason, setRejectReason] = React.useState('')
   const [rejectAction, setRejectAction] = React.useState<'PENDING_RETURN' | 'CANCELLED'>('PENDING_RETURN')
   const [rejectSubmitting, setRejectSubmitting] = React.useState(false)
 
-  // State สำหรับ Popup ส่งกลับแก้ไข (แท็บ Completion)
   const [revisionTarget, setRevisionTarget] = React.useState<RepairJob | null>(null)
   const [revisionReason, setRevisionReason] = React.useState('')
   const [revisionSubmitting, setRevisionSubmitting] = React.useState(false)
 
-  // ใบงานสำหรับแท็บ 1: เสนอเปลี่ยนอะไหล่ / รออนุมัติ (ไม่ดึง IN_PROGRESS หรือ PENDING_RETURN มาปน)
   const quoteJobs = React.useMemo(() => {
-    return jobs.filter(
-      (j) =>
-        j.status === 'WAITING_APPROVAL' ||
-        j.status === 'WAITING_PARTS' ||
-        (quoteTab === 'APPROVED' && isJobApprovedForRepair(j) && j.status !== 'PENDING_RETURN'),
-    )
+    return jobs.filter((j) => {
+      if (j.status === 'COMPLETED' || j.status === 'CANCELLED') return false
+      if (j.status === 'WAITING_APPROVAL' || j.status === 'WAITING_PARTS') return true
+      if (quoteTab === 'APPROVED' && isJobApprovedForRepair(j) && j.status !== 'PENDING_RETURN') {
+        return true
+      }
+      return false
+    })
   }, [jobs, quoteTab])
 
-  // ใบงานสำหรับแท็บ 2: รออนุมัติปิดงาน (เฉพาะงานที่ช่างกดส่งปิดงานเข้ามาแล้ว)
   const completionJobs = React.useMemo(() => {
     return jobs.filter((j) => isPendingCompletionApproval(j))
   }, [jobs])
 
   const getEstimatedTotal = React.useCallback(
     (job: RepairJob) => {
-      return job.parts.reduce((sum, p) => {
+      return (job.parts ?? []).reduce((sum, p) => {
         const inv = inventory.find((x) => x.id === p.partId)
         const price = Number(
           (inv as { price?: number; sellPrice?: number; cost?: number } | undefined)?.price ??
@@ -149,7 +148,13 @@ function ApprovalsPage() {
     const waitingApproval = jobs.filter((j) => j.status === 'WAITING_APPROVAL')
     const waitingParts = jobs.filter((j) => j.status === 'WAITING_PARTS')
     const overdue = waitingApproval.filter((j) => getWaitingDays(j.receivedAt) >= 3)
-    const approved = jobs.filter((j) => isJobApprovedForRepair(j))
+    const approved = jobs.filter(
+      (j) =>
+        isJobApprovedForRepair(j) &&
+        j.status !== 'COMPLETED' &&
+        j.status !== 'CANCELLED' &&
+        j.status !== 'PENDING_RETURN',
+    )
     const totalValue = waitingApproval.reduce((s, j) => s + getEstimatedTotal(j), 0)
 
     return {
@@ -167,8 +172,9 @@ function ApprovalsPage() {
     return quoteJobs.filter((j) => {
       if (quoteTab === 'WAITING_APPROVAL' && j.status !== 'WAITING_APPROVAL') return false
       if (quoteTab === 'WAITING_PARTS' && j.status !== 'WAITING_PARTS') return false
-      if (quoteTab === 'OVERDUE' && !(j.status === 'WAITING_APPROVAL' && getWaitingDays(j.receivedAt) >= 3))
+      if (quoteTab === 'OVERDUE' && !(j.status === 'WAITING_APPROVAL' && getWaitingDays(j.receivedAt) >= 3)) {
         return false
+      }
       if (quoteTab === 'APPROVED' && !isJobApprovedForRepair(j)) return false
 
       if (!q) return true
@@ -194,9 +200,10 @@ function ApprovalsPage() {
   }, [completionJobs, search, profileName])
 
   const handleCopyLine = async (job: RepairJob) => {
+    const parts = job.parts ?? []
     const partsText =
-      job.parts.length > 0
-        ? job.parts.map((p) => {
+      parts.length > 0
+        ? parts.map((p) => {
             const inv = inventory.find((x) => x.id === p.partId)
             return `• ${inv?.name || 'อะไหล่'} x${p.qty} ${inv?.unit || 'ชิ้น'}`
           })
@@ -235,18 +242,19 @@ function ApprovalsPage() {
     setUpdatingId(job.id)
     try {
       const now = new Date().toISOString()
-      await updateJob(job.id, {
+      const upd = await updateJob(job.id, {
         repairApprovedAt: now,
         repair_approved_at: now,
         returnReason: undefined,
         return_reason: null,
-      } as Partial<RepairJob>)
+      } as JobApprovalFields)
+      if (!upd.ok) return
       const res = await changeStatus(
         job.id,
         'IN_PROGRESS',
         `ลูกค้าอนุมัติซ่อม (บันทึกโดย ${currentUser?.fullName || 'ผู้อนุมัติ'})`,
       )
-      if (!res.ok) return toast.error(res.error || 'ไม่สามารถอัปเดตสถานะได้')
+      if (!res.ok) return
       toast.success(`อัปเดตใบงาน ${job.jobNo} เป็น “${STATUS_LABEL.IN_PROGRESS}” แล้ว`)
     } finally {
       setUpdatingId(null)
@@ -260,16 +268,12 @@ function ApprovalsPage() {
     }
     setUpdatingId(job.id)
     try {
-      await updateJob(job.id, {
-        completionRequestedAt: null,
-        completion_requested_at: null,
-      } as Partial<RepairJob>)
       const res = await changeStatus(
         job.id,
         'COMPLETED',
         `อนุมัติปิดงานโดย ${currentUser?.fullName || 'ผู้อนุมัติ'}`,
       )
-      if (!res.ok) return toast.error(res.error || 'ไม่สามารถอนุมัติปิดงานได้')
+      if (!res.ok) return
       toast.success(`อนุมัติปิดงาน ${job.jobNo} สำเร็จแล้ว`)
     } finally {
       setUpdatingId(null)
@@ -288,16 +292,17 @@ function ApprovalsPage() {
     setRejectSubmitting(true)
     try {
       if (rejectAction === 'PENDING_RETURN') {
-        await updateJob(rejectTarget.id, {
+        const upd = await updateJob(rejectTarget.id, {
           returnReason: 'NOT_APPROVED',
           return_reason: 'NOT_APPROVED',
-        } as Partial<RepairJob>)
+        } as JobApprovalFields)
+        if (!upd.ok) return
         const res = await changeStatus(
           rejectTarget.id,
           'PENDING_RETURN',
           `ไม่อนุมัติซ่อม — รอส่งเครื่องคืน: ${trimmed} (โดย ${currentUser?.fullName || 'ผู้อนุมัติ'})`,
         )
-        if (!res.ok) return toast.error(res.error || 'ไม่สามารถเปลี่ยนสถานะเป็นรอส่งเครื่องคืนได้')
+        if (!res.ok) return
         toast.success(`ส่งใบงาน ${rejectTarget.jobNo} เข้าคิวรอส่งเครื่องคืน (ไม่อนุมัติซ่อม) แล้ว`)
       } else {
         const res = await changeStatus(
@@ -305,7 +310,7 @@ function ApprovalsPage() {
           'CANCELLED',
           `ลูกค้าไม่ซ่อม (ยกเลิก): ${trimmed} (โดย ${currentUser?.fullName || 'ผู้อนุมัติ'})`,
         )
-        if (!res.ok) return toast.error(res.error || 'ไม่สามารถยกเลิกใบงานได้')
+        if (!res.ok) return
         toast.success(`ยกเลิกใบงาน ${rejectTarget.jobNo} พร้อมบันทึกเหตุผลแล้ว`)
       }
       setRejectTarget(null)
@@ -327,16 +332,17 @@ function ApprovalsPage() {
     if (!trimmed) return toast.error('กรุณาระบุสิ่งที่ต้องการให้ช่างแก้ไข')
     setRevisionSubmitting(true)
     try {
-      await updateJob(revisionTarget.id, {
+      const upd = await updateJob(revisionTarget.id, {
         completionRequestedAt: null,
         completion_requested_at: null,
-      } as Partial<RepairJob>)
+      } as JobApprovalFields)
+      if (!upd.ok) return
       const res = await changeStatus(
         revisionTarget.id,
         'IN_PROGRESS',
         `⚠️ ส่งกลับแก้ไข: ${trimmed} (โดย ${currentUser?.fullName || 'ผู้อนุมัติ'})`,
       )
-      if (!res.ok) return toast.error(res.error || 'ไม่สามารถส่งกลับแก้ไขได้')
+      if (!res.ok) return
       toast.success(`ส่งกลับใบงาน ${revisionTarget.jobNo} ให้ช่างแก้ไขและปิดงานใหม่แล้ว`)
       setRevisionTarget(null)
       setRevisionReason('')
@@ -363,7 +369,6 @@ function ApprovalsPage() {
         </Button>
       </div>
 
-      {/* แท็บหลัก 2 ประเภท */}
       <div className="flex flex-wrap gap-2 border-b border-border pb-2">
         <button
           type="button"
@@ -404,7 +409,6 @@ function ApprovalsPage() {
         </button>
       </div>
 
-      {/* KPI Cards */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl border border-border bg-card p-4 shadow-xs">
           <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -449,11 +453,10 @@ function ApprovalsPage() {
         </div>
       </div>
 
-      {/* เนื้อหาแท็บ 1: เสนอเปลี่ยนอะไหล่ */}
       {mainTab === 'QUOTE' && (
         <Panel>
           <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-            <div className="relative flex-1 max-w-md">
+            <div className="relative max-w-md flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={search}
@@ -502,10 +505,10 @@ function ApprovalsPage() {
                 <thead>
                   <tr className="border-b border-border text-muted-foreground">
                     <th className="py-2.5 pr-3 font-semibold">เลขที่ใบงาน</th>
-                    <th className="py-2.5 px-3 font-semibold">ลูกค้า / เบอร์โทร</th>
-                    <th className="py-2.5 px-3 font-semibold">รายการอะไหล่ที่เสนอเปลี่ยน</th>
-                    <th className="py-2.5 px-3 text-right font-semibold">ยอดประเมิน</th>
-                    <th className="py-2.5 px-3 font-semibold">สถานะ / ระยะเวลารอ</th>
+                    <th className="px-3 py-2.5 font-semibold">ลูกค้า / เบอร์โทร</th>
+                    <th className="px-3 py-2.5 font-semibold">รายการอะไหล่ที่เสนอเปลี่ยน</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">ยอดประเมิน</th>
+                    <th className="px-3 py-2.5 font-semibold">สถานะ / ระยะเวลารอ</th>
                     <th className="py-2.5 pl-3 text-right font-semibold">จัดการด่วน</th>
                   </tr>
                 </thead>
@@ -513,7 +516,8 @@ function ApprovalsPage() {
                   {filteredQuoteJobs.map((job) => {
                     const days = getWaitingDays(job.receivedAt)
                     const est = getEstimatedTotal(job)
-                    const isOverdue = job.status === 'WAITING_APPROVAL' && days >= 3
+                    const isOverdueJob = job.status === 'WAITING_APPROVAL' && days >= 3
+                    const parts = job.parts ?? []
 
                     return (
                       <tr key={job.id} className="align-top hover:bg-muted/30">
@@ -531,7 +535,7 @@ function ApprovalsPage() {
                           <p className="text-[10px] text-muted-foreground">{fmtDateTime(job.receivedAt)}</p>
                         </td>
 
-                        <td className="py-3 px-3">
+                        <td className="px-3 py-3">
                           <p className="font-semibold text-foreground">{job.customerName}</p>
                           <a
                             href={`tel:${job.phone}`}
@@ -541,14 +545,14 @@ function ApprovalsPage() {
                           </a>
                         </td>
 
-                        <td className="py-3 px-3">
-                          {job.parts.length === 0 ? (
+                        <td className="px-3 py-3">
+                          {parts.length === 0 ? (
                             <span className="text-muted-foreground">
                               ยังไม่เบิก/ระบุอะไหล่ · <span className="italic">{job.symptom}</span>
                             </span>
                           ) : (
                             <ul className="space-y-1">
-                              {job.parts.map((p, idx) => {
+                              {parts.map((p, idx) => {
                                 const inv = inventory.find((x) => x.id === p.partId)
                                 const inStock = (inv?.onHand ?? 0) > 0
                                 return (
@@ -573,20 +577,20 @@ function ApprovalsPage() {
                           )}
                         </td>
 
-                        <td className="py-3 px-3 text-right font-semibold">
+                        <td className="px-3 py-3 text-right font-semibold">
                           {est > 0 ? `฿${fmtMoney(est)}` : '—'}
                         </td>
 
-                        <td className="py-3 px-3">
+                        <td className="px-3 py-3">
                           <StatusBadge status={job.status} />
                           <p
                             className={cn(
                               'mt-1 text-[11px]',
-                              isOverdue ? 'font-semibold text-destructive' : 'text-muted-foreground',
+                              isOverdueJob ? 'font-semibold text-destructive' : 'text-muted-foreground',
                             )}
                           >
                             {days === 0 ? 'แจ้งวันนี้' : `ผ่านมา ${days} วัน`}
-                            {isOverdue ? ' (ตามด่วน)' : ''}
+                            {isOverdueJob ? ' (ตามด่วน)' : ''}
                           </p>
                         </td>
 
@@ -655,11 +659,10 @@ function ApprovalsPage() {
         </Panel>
       )}
 
-      {/* เนื้อหาแท็บ 2: ตรวจรับ / อนุมัติปิดงาน */}
       {mainTab === 'COMPLETION' && (
         <Panel>
           <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-            <div className="relative flex-1 max-w-md">
+            <div className="relative max-w-md flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={search}
@@ -687,10 +690,10 @@ function ApprovalsPage() {
                 <thead>
                   <tr className="border-b border-border text-muted-foreground">
                     <th className="py-2.5 pr-3 font-semibold">เลขที่ใบงาน</th>
-                    <th className="py-2.5 px-3 font-semibold">ลูกค้า / ช่างผู้ซ่อม</th>
-                    <th className="py-2.5 px-3 font-semibold">อาการ / วิธีแก้ไขล่าสุด</th>
-                    <th className="py-2.5 px-3 text-center font-semibold">อะไหล่ที่ใช้</th>
-                    <th className="py-2.5 px-3 font-semibold">ระยะเวลา</th>
+                    <th className="px-3 py-2.5 font-semibold">ลูกค้า / ช่างผู้ซ่อม</th>
+                    <th className="px-3 py-2.5 font-semibold">อาการ / วิธีแก้ไขล่าสุด</th>
+                    <th className="px-3 py-2.5 text-center font-semibold">อะไหล่ที่ใช้</th>
+                    <th className="px-3 py-2.5 font-semibold">ระยะเวลา</th>
                     <th className="py-2.5 pl-3 text-right font-semibold">ตรวจรับปิดงาน</th>
                   </tr>
                 </thead>
@@ -698,6 +701,8 @@ function ApprovalsPage() {
                   {filteredCompletionJobs.map((job) => {
                     const days = getWaitingDays(job.receivedAt)
                     const hasNotes = Boolean(job.diagnosis?.trim() || job.resolution?.trim() || job.result?.trim())
+                    const partsCount = (job.parts ?? []).length
+
                     return (
                       <tr key={job.id} className="align-top hover:bg-muted/30">
                         <td className="py-3 pr-3">
@@ -714,14 +719,14 @@ function ApprovalsPage() {
                           <p className="text-[10px] text-muted-foreground">{fmtDateTime(job.receivedAt)}</p>
                         </td>
 
-                        <td className="py-3 px-3">
+                        <td className="px-3 py-3">
                           <p className="font-semibold text-foreground">{job.customerName}</p>
                           <p className="mt-0.5 text-[11px] text-muted-foreground">
                             ช่าง: {job.technicianId ? profileName(job.technicianId) : 'ยังไม่ระบุ'}
                           </p>
                         </td>
 
-                        <td className="py-3 px-3 max-w-xs">
+                        <td className="max-w-xs px-3 py-3">
                           <p className="text-foreground">อาการ: {job.symptom}</p>
                           {hasNotes ? (
                             <p className="mt-1 rounded bg-emerald-50 px-2 py-0.5 text-[11px] text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
@@ -734,11 +739,11 @@ function ApprovalsPage() {
                           )}
                         </td>
 
-                        <td className="py-3 px-3 text-center">
-                          <span className="font-ticket font-semibold">{job.parts.length} รายการ</span>
+                        <td className="px-3 py-3 text-center">
+                          <span className="font-ticket font-semibold">{partsCount} รายการ</span>
                         </td>
 
-                        <td className="py-3 px-3">
+                        <td className="px-3 py-3">
                           <StatusBadge status={job.status} />
                           <p className="mt-1 text-[11px] text-muted-foreground">
                             {days === 0 ? 'แจ้งวันนี้' : `ผ่านมา ${days} วัน`}
@@ -791,7 +796,6 @@ function ApprovalsPage() {
         </Panel>
       )}
 
-      {/* Dialog ถามเหตุผลเมื่อกด "ไม่ซ่อม" */}
       <Dialog
         open={Boolean(rejectTarget)}
         onOpenChange={(open) => {
@@ -891,7 +895,6 @@ function ApprovalsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Dialog ส่งกลับแก้ไข (Completion Approval) */}
       <Dialog
         open={Boolean(revisionTarget)}
         onOpenChange={(open) => {
