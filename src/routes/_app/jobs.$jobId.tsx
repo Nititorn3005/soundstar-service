@@ -480,6 +480,7 @@ function JobDetail() {
 function JobView({ job }: { job: RepairJob }) {
   const { currentUser, profileName, inventory, company, moveStock, changeStatus, updateJob, jobs } = useAppStore()
   const role = currentUser!.role
+  const isAdmin = role === 'ADMIN'
   const [cancelDialogOpen, setCancelDialogOpen] = React.useState(false)
   const [completeDialogOpen, setCompleteDialogOpen] = React.useState(false)
   const [pendingReturnDialogOpen, setPendingReturnDialogOpen] = React.useState(false)
@@ -638,9 +639,14 @@ function JobView({ job }: { job: RepairJob }) {
     return null
   }, [job.history, job.status])
 
+  const canRevertFromCompleted = isAdmin && job.status === 'COMPLETED'
   const canRevertStatus =
     Boolean(previousStatus) &&
-    (inPendingReturn ? canRevertFromPendingReturn(role) : canWork || role === 'FRONT')
+    (job.status === 'CANCELLED'
+      ? false
+      : inPendingReturn
+        ? canRevertFromPendingReturn(role)
+        : canRevertFromCompleted || (!closed && (canWork || role === 'FRONT')))
 
   const primaryNextStatus = React.useMemo<JobStatus | null>(() => {
     if (next.length === 0) return null
@@ -694,9 +700,13 @@ function JobView({ job }: { job: RepairJob }) {
   const handleRevertClick = () => {
     setOpenMenu(null)
     if (!previousStatus || changingStatusTo || isClosing || revertingStatus) return
-    if (inPendingReturn) {
-      if (!canRevertFromPendingReturn(role)) {
+    if (inPendingReturn || job.status === 'COMPLETED') {
+      if (inPendingReturn && !canRevertFromPendingReturn(role)) {
         toast.error('เฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้นที่ย้อนสถานะจากรอส่งเครื่องคืนได้')
+        return
+      }
+      if (job.status === 'COMPLETED' && !isAdmin) {
+        toast.error('เฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้นที่ย้อนสถานะจากซ่อมสำเร็จได้')
         return
       }
       setRevertDialogOpen(true)
@@ -2057,11 +2067,14 @@ function RevertPendingReturnDialog({
   submitting: boolean
   onConfirm: (dest: JobStatus, reason: string) => void
 }) {
-  const isAdmin = canRevertFromPendingReturn(role)
+  const isCompletedJob = job.status === 'COMPLETED'
+  const canRevertHere = isCompletedJob ? role === 'ADMIN' : canRevertFromPendingReturn(role)
   const fallbackCandidates: JobStatus[] = ['IN_PROGRESS', 'WAITING_PARTS', 'WAITING_APPROVAL']
   const candidates = React.useMemo(() => {
     const list: JobStatus[] = []
-    if (previousStatus && !isPendingReturn(previousStatus)) list.push(previousStatus)
+    if (previousStatus && !isPendingReturn(previousStatus) && previousStatus !== 'COMPLETED') {
+      list.push(previousStatus)
+    }
     for (const c of fallbackCandidates) {
       if (!list.includes(c)) list.push(c)
     }
@@ -2083,12 +2096,14 @@ function RevertPendingReturnDialog({
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>
-            ย้อนสถานะจาก “รอส่งเครื่องคืน” · <JobNo>{job.jobNo}</JobNo>
+            ย้อนสถานะจาก “{getStatusLabel(job.status)}” · <JobNo>{job.jobNo}</JobNo>
           </DialogTitle>
           <DialogDescription>
-            {isAdmin
+            {canRevertHere
               ? 'ยืนยันสิทธิ์ผู้ดูแลระบบ (ADMIN) จากเซสชันแล้ว ไม่ต้องกรอก PIN ซ้ำ'
-              : 'เฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้นที่ย้อนสถานะจากรอส่งเครื่องคืนได้'}
+              : isCompletedJob
+                ? 'เฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้นที่ย้อนสถานะจากซ่อมสำเร็จได้'
+                : 'เฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้นที่ย้อนสถานะจากรอส่งเครื่องคืนได้'}
           </DialogDescription>
         </DialogHeader>
 
@@ -2096,7 +2111,7 @@ function RevertPendingReturnDialog({
           className="grid gap-4"
           onSubmit={(e) => {
             e.preventDefault()
-            if (!isAdmin) return toast.error('ไม่มีสิทธิ์ย้อนสถานะ')
+            if (!canRevertHere) return toast.error('ไม่มีสิทธิ์ย้อนสถานะ')
             const trimmed = reason.trim()
             if (!trimmed) return toast.error('กรุณาระบุเหตุผลการย้อนสถานะ')
             onConfirm(dest, trimmed)
@@ -2108,7 +2123,7 @@ function RevertPendingReturnDialog({
               className="native-select"
               value={dest}
               onChange={(e) => setDest(e.target.value as JobStatus)}
-              disabled={!isAdmin || submitting}
+              disabled={!canRevertHere || submitting}
             >
               {candidates.map((c) => (
                 <option key={c} value={c}>
@@ -2126,7 +2141,7 @@ function RevertPendingReturnDialog({
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="เช่น ลูกค้าเปลี่ยนใจขอซ่อมต่อ / พบจุดเสียเพิ่มเติม"
-              disabled={!isAdmin || submitting}
+              disabled={!canRevertHere || submitting}
               required
             />
           </Field>
@@ -2135,7 +2150,7 @@ function RevertPendingReturnDialog({
             <Button type="button" variant="outline" disabled={submitting} onClick={() => onOpenChange(false)}>
               ปิด
             </Button>
-            <Button type="submit" disabled={!isAdmin || submitting || !reason.trim()}>
+            <Button type="submit" disabled={!canRevertHere || submitting || !reason.trim()}>
               {submitting ? 'กำลังย้อนสถานะ...' : 'ยืนยันย้อนสถานะ (ADMIN)'}
             </Button>
           </DialogFooter>
