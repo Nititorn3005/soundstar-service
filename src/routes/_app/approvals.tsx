@@ -78,7 +78,7 @@ function isJobApprovedForRepair(job: RepairJob): boolean {
 }
 
 function ApprovalsPage() {
-  const { jobs, inventory, changeStatus, profileName, currentUser } = useAppStore()
+  const { jobs, inventory, updateJob, changeStatus, profileName, currentUser } = useAppStore()
 
   // เฉพาะผู้ดูแลระบบ (ADMIN) หรือผู้ที่ผู้ดูแลระบบอนุญาต (can_approve) เท่านั้นที่อนุมัติงานได้
   const canApprove =
@@ -95,6 +95,7 @@ function ApprovalsPage() {
   // State สำหรับ Popup ถามเหตุผลเมื่อกด "ไม่ซ่อม" (แท็บ Quote)
   const [rejectTarget, setRejectTarget] = React.useState<RepairJob | null>(null)
   const [rejectReason, setRejectReason] = React.useState('')
+  const [rejectAction, setRejectAction] = React.useState<'PENDING_RETURN' | 'CANCELLED'>('PENDING_RETURN')
   const [rejectSubmitting, setRejectSubmitting] = React.useState(false)
 
   // State สำหรับ Popup ส่งกลับแก้ไข (แท็บ Completion)
@@ -102,13 +103,13 @@ function ApprovalsPage() {
   const [revisionReason, setRevisionReason] = React.useState('')
   const [revisionSubmitting, setRevisionSubmitting] = React.useState(false)
 
-  // ใบงานสำหรับแท็บ 1: เสนอเปลี่ยนอะไหล่ / รออนุมัติ (ไม่ดึง IN_PROGRESS มาปน)
+  // ใบงานสำหรับแท็บ 1: เสนอเปลี่ยนอะไหล่ / รออนุมัติ (ไม่ดึง IN_PROGRESS หรือ PENDING_RETURN มาปน)
   const quoteJobs = React.useMemo(() => {
     return jobs.filter(
       (j) =>
         j.status === 'WAITING_APPROVAL' ||
         j.status === 'WAITING_PARTS' ||
-        (quoteTab === 'APPROVED' && isJobApprovedForRepair(j)),
+        (quoteTab === 'APPROVED' && isJobApprovedForRepair(j) && j.status !== 'PENDING_RETURN'),
     )
   }, [jobs, quoteTab])
 
@@ -222,6 +223,13 @@ function ApprovalsPage() {
     }
     setUpdatingId(job.id)
     try {
+      const now = new Date().toISOString()
+      await updateJob(job.id, {
+        repairApprovedAt: now,
+        repair_approved_at: now,
+        returnReason: undefined,
+        return_reason: null,
+      } as Partial<RepairJob>)
       const res = await changeStatus(
         job.id,
         'IN_PROGRESS',
@@ -256,7 +264,7 @@ function ApprovalsPage() {
   const handleConfirmReject = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!canApprove) {
-      toast.error('เฉพาะผู้ดูแลระบบหรือผู้ที่ได้รับอนุญาตเท่านั้นที่ยกเลิกงานได้')
+      toast.error('เฉพาะผู้ดูแลระบบหรือผู้ที่ได้รับอนุญาตเท่านั้นที่ดำเนินการได้')
       return
     }
     if (!rejectTarget) return
@@ -264,15 +272,30 @@ function ApprovalsPage() {
     if (!trimmed) return toast.error('กรุณาระบุเหตุผลที่ไม่ซ่อม')
     setRejectSubmitting(true)
     try {
-      const res = await changeStatus(
-        rejectTarget.id,
-        'CANCELLED',
-        `ลูกค้าไม่ซ่อม: ${trimmed} (โดย ${currentUser?.fullName || 'ผู้อนุมัติ'})`,
-      )
-      if (!res.ok) return toast.error(res.error || 'ไม่สามารถยกเลิกใบงานได้')
-      toast.success(`ยกเลิกใบงาน ${rejectTarget.jobNo} พร้อมบันทึกเหตุผลแล้ว`)
+      if (rejectAction === 'PENDING_RETURN') {
+        await updateJob(rejectTarget.id, {
+          returnReason: 'NOT_APPROVED',
+          return_reason: 'NOT_APPROVED',
+        } as Partial<RepairJob>)
+        const res = await changeStatus(
+          rejectTarget.id,
+          'PENDING_RETURN',
+          `ไม่อนุมัติซ่อม — รอส่งเครื่องคืน: ${trimmed} (โดย ${currentUser?.fullName || 'ผู้อนุมัติ'})`,
+        )
+        if (!res.ok) return toast.error(res.error || 'ไม่สามารถเปลี่ยนสถานะเป็นรอส่งเครื่องคืนได้')
+        toast.success(`ส่งใบงาน ${rejectTarget.jobNo} เข้าคิวรอส่งเครื่องคืน (ไม่อนุมัติซ่อม) แล้ว`)
+      } else {
+        const res = await changeStatus(
+          rejectTarget.id,
+          'CANCELLED',
+          `ลูกค้าไม่ซ่อม (ยกเลิก): ${trimmed} (โดย ${currentUser?.fullName || 'ผู้อนุมัติ'})`,
+        )
+        if (!res.ok) return toast.error(res.error || 'ไม่สามารถยกเลิกใบงานได้')
+        toast.success(`ยกเลิกใบงาน ${rejectTarget.jobNo} พร้อมบันทึกเหตุผลแล้ว`)
+      }
       setRejectTarget(null)
       setRejectReason('')
+      setRejectAction('PENDING_RETURN')
     } finally {
       setRejectSubmitting(false)
     }
@@ -588,6 +611,7 @@ function ApprovalsPage() {
                                     onClick={() => {
                                       setRejectTarget(job)
                                       setRejectReason('')
+                                      setRejectAction('PENDING_RETURN')
                                     }}
                                     className="h-7 px-2 text-[11px]"
                                   >
@@ -755,19 +779,52 @@ function ApprovalsPage() {
           if (!open) {
             setRejectTarget(null)
             setRejectReason('')
+            setRejectAction('PENDING_RETURN')
           }
         }}
       >
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>
-              ยืนยันไม่ซ่อม / ยกเลิกใบงาน {rejectTarget ? <JobNo>{rejectTarget.jobNo}</JobNo> : null}
+              ยืนยันไม่ซ่อมใบงาน {rejectTarget ? <JobNo>{rejectTarget.jobNo}</JobNo> : null}
             </DialogTitle>
             <DialogDescription>
-              กรุณาเลือกหรือระบุเหตุผลที่ลูกค้าไม่ประสงค์ซ่อม เพื่อบันทึกไว้ในประวัติการทำงานและรายงาน
+              เลือกแนวทางดำเนินการและระบุเหตุผล เพื่อบันทึกไว้ในประวัติการทำงานและรายงาน
             </DialogDescription>
           </DialogHeader>
           <form className="grid gap-3" onSubmit={handleConfirmReject}>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectAction('PENDING_RETURN')}
+                className={cn(
+                  'rounded-lg border px-3 py-2 text-left text-xs transition-colors',
+                  rejectAction === 'PENDING_RETURN'
+                    ? 'border-indigo-500 bg-indigo-50 font-semibold text-indigo-950'
+                    : 'border-border bg-background text-muted-foreground hover:bg-muted',
+                )}
+              >
+                ส่งเข้าคิวรอส่งเครื่องคืน
+                <span className="mt-0.5 block text-[10px] font-normal">
+                  (ไม่อนุมัติซ่อม · แนะนำ)
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRejectAction('CANCELLED')}
+                className={cn(
+                  'rounded-lg border px-3 py-2 text-left text-xs transition-colors',
+                  rejectAction === 'CANCELLED'
+                    ? 'border-destructive bg-destructive/10 font-semibold text-destructive'
+                    : 'border-border bg-background text-muted-foreground hover:bg-muted',
+                )}
+              >
+                ยกเลิกใบงานทันที
+                <span className="mt-0.5 block text-[10px] font-normal">
+                  (ปิดงานเป็นยกเลิก)
+                </span>
+              </button>
+            </div>
             <div>
               <p className="mb-1.5 text-xs font-medium text-muted-foreground">เลือกเหตุผลด่วน:</p>
               <div className="flex flex-wrap gap-1.5">
@@ -804,7 +861,11 @@ function ApprovalsPage() {
                 ปิด
               </Button>
               <Button type="submit" variant="destructive" disabled={rejectSubmitting}>
-                {rejectSubmitting ? 'กำลังบันทึก...' : 'ยืนยันไม่ซ่อม'}
+                {rejectSubmitting
+                  ? 'กำลังบันทึก...'
+                  : rejectAction === 'PENDING_RETURN'
+                    ? 'ส่งรอส่งเครื่องคืน'
+                    : 'ยืนยันยกเลิกใบงาน'}
               </Button>
             </DialogFooter>
           </form>
