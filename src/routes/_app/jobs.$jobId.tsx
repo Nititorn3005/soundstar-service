@@ -130,6 +130,17 @@ function getStatusLabel(status: unknown): string {
   return STATUS_LABEL[status as DomainJobStatus] || String(status)
 }
 
+function hasPendingCompletionRequest(job: RepairJob): boolean {
+  const j = job as RepairJob & {
+    status?: string
+    completionRequestedAt?: string | null
+    completion_requested_at?: string | null
+  }
+  if (j.status === 'PENDING_COMPLETION') return true
+  if (job.status === 'COMPLETED' || job.status === 'CANCELLED') return false
+  return Boolean(j.completionRequestedAt || j.completion_requested_at)
+}
+
 function detectReturnReason(job: RepairJob): ReturnReason {
   const direct = String(
     (job as RepairJob & { returnReason?: unknown; return_reason?: unknown }).returnReason ??
@@ -589,6 +600,12 @@ function JobView({ job }: { job: RepairJob }) {
   const canEditCustomer = role === 'ADMIN' || role === 'FRONT'
   const closed = job.status === 'COMPLETED' || job.status === 'CANCELLED'
   const inPendingReturn = isPendingReturn(job.status)
+  const pendingCompletionApproval = hasPendingCompletionRequest(job)
+  const latestRevisionNote = React.useMemo(() => {
+    if (closed || pendingCompletionApproval || !Array.isArray(job.history)) return null
+    const last = [...job.history].reverse().find((h) => h.note?.includes('ส่งกลับแก้ไข'))
+    return last?.note || null
+  }, [closed, pendingCompletionApproval, job.history])
   const returnReason = React.useMemo(() => (inPendingReturn ? detectReturnReason(job) : null), [inPendingReturn, job])
   const jobItems = React.useMemo(() => getJobItems(job), [job])
   const symptomAnalyses = React.useMemo(
@@ -652,14 +669,11 @@ function JobView({ job }: { job: RepairJob }) {
     if (job.status === 'WAITING_APPROVAL' && primaryNextStatus === 'IN_PROGRESS') {
       return 'ลูกค้าอนุมัติ → เริ่มซ่อม'
     }
+    if (primaryNextStatus === 'COMPLETED' && role === 'TECH' && !inPendingReturn) {
+      return pendingCompletionApproval ? 'รอตรวจรับปิดงาน' : 'ส่งขออนุมัติปิดงาน'
+    }
     return getStatusLabel(primaryNextStatus)
-  }, [job.status, primaryNextStatus])
-
-  const hasAnyItemNotes = jobItems.some((it) =>
-    Boolean(it.diagnosis?.trim() || it.resolution?.trim() || it.result?.trim()),
-  )
-  const missingRepairNotes =
-    !job.diagnosis?.trim() && !job.resolution?.trim() && !job.result?.trim() && !hasAnyItemNotes
+  }, [job.status, primaryNextStatus, role, inPendingReturn, pendingCompletionApproval])
 
   const handleQuickUrgencyChange = async (targetUrgency: Urgency) => {
     setOpenMenu(null)
@@ -732,11 +746,6 @@ function JobView({ job }: { job: RepairJob }) {
     }
 
     if (targetStatus === 'COMPLETED') {
-      if (missingRepairNotes && !inPendingReturn) {
-        toast.error('กรุณากรอกผลการตรวจสอบ วิธีแก้ไข หรือผลการซ่อม และกด "บันทึกผล" ก่อนปิดงาน')
-        repairNotesRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-        return
-      }
       setCompleteDialogOpen(true)
       return
     }
@@ -970,7 +979,6 @@ function JobView({ job }: { job: RepairJob }) {
 
   return (
     <div className="mx-auto max-w-4xl print:m-0 print:max-w-none print:w-full print:p-0">
-      {/* ==================== หน้าจอปกติบนเว็บ (ซ่อนตอนพิมพ์) ==================== */}
       <div className="print:hidden">
         <div className="no-print mb-4 flex items-center justify-between gap-2">
           <Link
@@ -980,6 +988,22 @@ function JobView({ job }: { job: RepairJob }) {
             <ArrowLeft className="size-4" /> กลับไปรายการงานซ่อม
           </Link>
         </div>
+
+        {pendingCompletionApproval && (
+          <div className="mb-4 rounded-2xl border border-sky-300 bg-sky-50 px-4 py-3 text-xs text-sky-950">
+            ส่งคำขอปิดงานแล้ว — อยู่ระหว่างรอตรวจรับและอนุมัติปิดงานที่หน้า{' '}
+            <Link to="/approvals" className="font-bold underline">
+              ศูนย์อนุมัติงาน
+            </Link>
+          </div>
+        )}
+
+        {latestRevisionNote && (
+          <div className="mb-4 rounded-2xl border border-amber-400 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+            <p className="font-bold">ใบงานนี้ถูกส่งกลับแก้ไขจากศูนย์อนุมัติงาน</p>
+            <p className="mt-0.5">{latestRevisionNote}</p>
+          </div>
+        )}
 
         {warrantyMatches.length > 0 && (
           <div className="mb-4 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3.5 text-amber-950 shadow-xs">
@@ -1034,6 +1058,12 @@ function JobView({ job }: { job: RepairJob }) {
                 status={job.status as DomainJobStatus}
                 className="whitespace-nowrap px-3 py-1 text-sm font-semibold"
               />
+
+              {pendingCompletionApproval && (
+                <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-sky-300 bg-sky-100 px-2.5 py-1 text-xs font-semibold text-sky-900">
+                  รอตรวจรับปิดงาน
+                </span>
+              )}
 
               {inPendingReturn && returnReason && (
                 <span
@@ -1116,13 +1146,20 @@ function JobView({ job }: { job: RepairJob }) {
             </div>
           </div>
 
-          {/* ==================== แถบปุ่มคำสั่ง ==================== */}
           <div className="no-print mt-4 flex flex-wrap items-center gap-2">
             {primaryNextStatus && (canWork || role === 'FRONT') ? (
               <div className="relative inline-flex items-center">
                 <Button
                   type="button"
-                  disabled={Boolean(changingStatusTo) || isClosing || revertingStatus}
+                  disabled={
+                    Boolean(changingStatusTo) ||
+                    isClosing ||
+                    revertingStatus ||
+                    (primaryNextStatus === 'COMPLETED' &&
+                      role === 'TECH' &&
+                      !inPendingReturn &&
+                      pendingCompletionApproval)
+                  }
                   onClick={() => handleQuickStatusChange(primaryNextStatus)}
                   className={cn(
                     'bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/90',
@@ -1181,12 +1218,18 @@ function JobView({ job }: { job: RepairJob }) {
                               onClick={() => handleQuickStatusChange(s)}
                               className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left text-xs font-medium transition-colors hover:bg-muted sm:py-2"
                             >
-                              <span className="font-semibold">{getStatusLabel(s)}</span>
+                              <span className="font-semibold">
+                                {s === 'COMPLETED' && role === 'TECH' && !inPendingReturn
+                                  ? 'ส่งขออนุมัติปิดงาน'
+                                  : getStatusLabel(s)}
+                              </span>
                               <span className="shrink-0 text-[11px] text-primary">
                                 {s === 'PENDING_RETURN'
                                   ? 'เลือกเหตุผล...'
                                   : s === 'COMPLETED'
-                                    ? 'ยืนยันปิดงาน...'
+                                    ? role === 'TECH' && !inPendingReturn
+                                      ? 'ส่งตรวจรับ...'
+                                      : 'ยืนยันปิดงาน...'
                                     : 'เปลี่ยนทันที →'}
                               </span>
                             </button>
@@ -1217,7 +1260,6 @@ function JobView({ job }: { job: RepairJob }) {
               </div>
             ) : null}
 
-            {/* เมนู 1: การดำเนินการ */}
             <div className="relative">
               <Button
                 type="button"
@@ -1308,7 +1350,6 @@ function JobView({ job }: { job: RepairJob }) {
               )}
             </div>
 
-            {/* เมนู 2: พิมพ์เอกสาร */}
             <div className="relative">
               <Button
                 type="button"
@@ -1359,7 +1400,6 @@ function JobView({ job }: { job: RepairJob }) {
           </div>
         </div>
 
-        {/* เนื้อหาหลัก */}
         <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
           <div className="grid gap-4">
             <Panel
@@ -1532,6 +1572,7 @@ function JobView({ job }: { job: RepairJob }) {
                 {historyList.map((h, i) => {
                   const isCallLog = Boolean(h.note?.startsWith('📞'))
                   const isRevertLog = Boolean(h.note?.startsWith('↩️'))
+                  const isRevisionLog = Boolean(h.note?.includes('ส่งกลับแก้ไข'))
                   return (
                     <li key={h.id || i} className="relative pb-4 pl-4 last:pb-1">
                       <span
@@ -1539,7 +1580,7 @@ function JobView({ job }: { job: RepairJob }) {
                           'absolute -left-[7px] top-1 size-3 rounded-full ring-4 ring-card',
                           isCallLog
                             ? 'bg-blue-500'
-                            : isRevertLog
+                            : isRevertLog || isRevisionLog
                               ? 'bg-amber-500'
                               : i === 0
                                 ? 'bg-highlight'
@@ -1570,7 +1611,7 @@ function JobView({ job }: { job: RepairJob }) {
                             'mt-1 rounded-md px-2 py-1 text-[11px]',
                             isCallLog
                               ? 'border border-blue-200 bg-blue-50 text-blue-950'
-                              : isRevertLog
+                              : isRevertLog || isRevisionLog
                                 ? 'border border-amber-200 bg-amber-50 text-amber-950'
                                 : 'bg-muted text-foreground/80',
                           )}
@@ -1587,10 +1628,7 @@ function JobView({ job }: { job: RepairJob }) {
         </div>
       </div>
 
-      {/* Dialog เข้า PENDING_RETURN (2 ป้ายย่อย · ไม่มีจุดวางเครื่อง) */}
       <PendingReturnDialog job={job} open={pendingReturnDialogOpen} onOpenChange={setPendingReturnDialogOpen} />
-
-      {/* Dialog ย้อนกลับจาก PENDING_RETURN (เฉพาะ ADMIN · ไม่ถาม PIN ซ้ำ) */}
       <RevertPendingReturnDialog
         job={job}
         role={role}
@@ -1600,7 +1638,6 @@ function JobView({ job }: { job: RepairJob }) {
         submitting={revertingStatus}
         onConfirm={(dest, reason) => handleRevertStatus(reason, dest)}
       />
-
       <CallLogDialog job={job} open={callLogOpen} onOpenChange={setCallLogOpen} />
       <EditCustomerDialog job={job} open={editCustomerOpen} onOpenChange={setEditCustomerOpen} />
       <CompleteJobDialog
@@ -1613,7 +1650,6 @@ function JobView({ job }: { job: RepairJob }) {
       <CancelJobDialog job={job} open={cancelDialogOpen} onOpenChange={setCancelDialogOpen} />
       <IssuePartDialog job={job} open={partOpen} onOpenChange={setPartOpen} />
 
-      {/* Dialog ใบเสนอราคา */}
       <Dialog open={quoteOpen} onOpenChange={setQuoteOpen}>
         <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
           <DialogHeader>
@@ -1761,7 +1797,6 @@ function JobView({ job }: { job: RepairJob }) {
         </DialogContent>
       </Dialog>
 
-      {/* ==================== แผ่นพิมพ์ A4 (ใบช่างออกหน้างาน / ใบเสนอราคา) ==================== */}
       <div ref={printSheetRef} className="print-sheet hidden print:block">
         <div className="flex items-start justify-between border-b-2 border-black pb-2">
           <div>
@@ -2442,16 +2477,24 @@ function CompleteJobDialog({
   isClosing: boolean
   setIsClosing: React.Dispatch<React.SetStateAction<boolean>>
 }) {
-  const { changeStatus } = useAppStore()
+  const { currentUser, changeStatus, updateJob } = useAppStore()
   const [closeNote, setCloseNote] = React.useState('')
+  const isAdmin = currentUser?.role === 'ADMIN'
+  const inPendingReturn = isPendingReturn(job.status)
 
   return (
     <Dialog open={open} onOpenChange={(v) => !isClosing && onOpenChange(v)}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>
-            ยืนยันปิดงาน <JobNo>{job.jobNo}</JobNo>
+            {isAdmin || inPendingReturn ? 'ยืนยันปิดงาน' : 'ส่งคำขอปิดงานเพื่อรอตรวจรับ'} ·{' '}
+            <JobNo>{job.jobNo}</JobNo>
           </DialogTitle>
+          <DialogDescription>
+            {isAdmin || inPendingReturn
+              ? 'อนุมัติปิดใบงานนี้เป็นเสร็จสมบูรณ์ทันที'
+              : 'ระบบจะส่งใบงานเข้าแท็บ "ตรวจรับ / อนุมัติปิดงาน" เพื่อให้ผู้มีสิทธิ์อนุมัติ'}
+          </DialogDescription>
         </DialogHeader>
         <form
           className="grid gap-4"
@@ -2460,7 +2503,32 @@ function CompleteJobDialog({
             if (isClosing) return
             setIsClosing(true)
             try {
-              const res = await changeStatus(job.id, 'COMPLETED', closeNote.trim() || 'ปิดงานเรียบร้อย')
+              const note =
+                closeNote.trim() ||
+                (isAdmin || inPendingReturn ? 'ปิดงานเรียบร้อย' : 'ช่างส่งขอปิดงานเพื่อรอตรวจรับ')
+
+              if (!isAdmin && !inPendingReturn) {
+                const now = new Date().toISOString()
+                await updateJob(job.id, {
+                  completionRequestedAt: now,
+                  completion_requested_at: now,
+                } as Partial<RepairJob>)
+                const res = await changeStatus(
+                  job.id,
+                  job.status as DomainJobStatus,
+                  `ส่งขออนุมัติปิดงาน: ${note}`,
+                )
+                if (!res.ok) return toast.error(res.error)
+                toast.success(`ส่งใบงาน ${job.jobNo} เข้าคิวรออนุมัติปิดงานแล้ว`)
+                onOpenChange(false)
+                return
+              }
+
+              await updateJob(job.id, {
+                completionRequestedAt: null,
+                completion_requested_at: null,
+              } as Partial<RepairJob>)
+              const res = await changeStatus(job.id, 'COMPLETED', note)
               if (!res.ok) return toast.error(res.error)
               toast.success(`ปิดใบงาน ${job.jobNo} เรียบร้อยแล้ว`)
               onOpenChange(false)
@@ -2477,7 +2545,11 @@ function CompleteJobDialog({
               ยกเลิก
             </Button>
             <Button type="submit" disabled={isClosing}>
-              {isClosing ? 'กำลังปิดงาน...' : 'ยืนยันปิดงาน'}
+              {isClosing
+                ? 'กำลังบันทึก...'
+                : isAdmin || inPendingReturn
+                  ? 'ยืนยันปิดงาน'
+                  : 'ส่งขออนุมัติปิดงาน'}
             </Button>
           </DialogFooter>
         </form>
