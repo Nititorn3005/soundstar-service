@@ -47,6 +47,10 @@ type StockMoveInput = {
   note?: string;
 };
 
+type RefreshOptions = {
+  silent?: boolean;
+};
+
 type AppStore = {
   currentUser: Profile | null;
   loading: boolean;
@@ -58,7 +62,7 @@ type AppStore = {
   transactions: InventoryTx[];
   signIn: (username: string, password: string) => Promise<Result<Profile>>;
   signOut: () => Promise<void>;
-  refresh: () => Promise<void>;
+  refresh: (options?: RefreshOptions) => Promise<boolean>;
   createJob: (input: NewJobInput) => Promise<Result<RepairJob>>;
   updateJob: (id: string, patch: Partial<RepairJob>) => Promise<Result>;
   changeStatus: (id: string, to: JobStatus, note?: string) => Promise<Result>;
@@ -109,7 +113,8 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const [inventory, setInventory] = React.useState<InventoryItem[]>([]);
   const [transactions, setTransactions] = React.useState<InventoryTx[]>([]);
 
-  const refresh = React.useCallback(async () => {
+  const refresh = React.useCallback(async (options?: RefreshOptions): Promise<boolean> => {
+    const silent = Boolean(options?.silent);
     try {
       const data = await getAppData();
       setCurrentUser(data.currentUser);
@@ -119,19 +124,22 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       setInventory(data.inventory);
       setTransactions(data.transactions);
       setLoadError("");
-    } catch {
-      setCurrentUser(null);
-      const publicCompany = await getPublicCompany().catch(() => null);
-      if (publicCompany) setCompany(normalizeCompany(publicCompany));
-      setLoadError("โหลดข้อมูลระบบไม่สำเร็จ กรุณาเข้าสู่ระบบอีกครั้ง");
-      throw new Error("Refresh failed");
+      return true;
+    } catch (error) {
+      console.error("[store.refresh] error:", error);
+      if (!silent) {
+        const publicCompany = await getPublicCompany().catch(() => null);
+        if (publicCompany) setCompany(normalizeCompany(publicCompany));
+        setLoadError("โหลดข้อมูลระบบไม่สำเร็จ กรุณาเข้าสู่ระบบอีกครั้ง");
+      }
+      return false;
     } finally {
       setLoading(false);
     }
   }, []);
 
   React.useEffect(() => {
-    void Promise.resolve().then(refresh).catch(() => {});
+    void refresh().catch(() => {});
   }, [refresh]);
 
   async function mutate<T>(
@@ -140,15 +148,14 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     try {
       const result = await request();
       if (result.ok) {
-        void refresh().catch(() => {
-          toast.error("การเชื่อมต่อติดขัด: ระบบจะซิงค์ข้อมูลใหม่อีกครั้งเมื่ออินเทอร์เน็ตกลับมาใช้งานได้");
-        });
+        void refresh({ silent: true });
       } else {
         toast.error(result.error || "ดำเนินการไม่สำเร็จ กรุณาลองใหม่อีกครั้ง");
       }
       return result;
-    } catch {
-      const err = "การเชื่อมต่อเครือข่ายล้มเหลว กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่";
+    } catch (error) {
+      console.error("[store.mutate] error:", error);
+      const err = "ดำเนินการไม่สำเร็จ กรุณาลองใหม่อีกครั้ง";
       toast.error(err);
       return fail(err);
     }
@@ -216,11 +223,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           toast.error(result.error || "บันทึกข้อมูลไม่สำเร็จ");
           return result;
         }
-        void refresh().catch(() => {});
+        toast.success("บันทึกผลเรียบร้อยแล้ว");
+        void refresh({ silent: true });
         return result;
-      } catch {
+      } catch (error) {
+        console.error("[updateJob] error:", error);
         setJobs(oldJobs);
-        const err = "การเชื่อมต่อเครือข่ายล้มเหลว กรุณาตรวจสอบอินเทอร์เน็ต";
+        const err = "บันทึกข้อมูลไม่สำเร็จ กรุณาลองใหม่อีกครั้ง";
         toast.error(err);
         return fail(err);
       }
@@ -274,11 +283,12 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        void refresh().catch(() => {});
+        void refresh({ silent: true });
         return result;
-      } catch {
+      } catch (error) {
+        console.error("[changeStatus] error:", error);
         setJobs(oldJobs);
-        const errMsg = "เปลี่ยนสถานะไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต";
+        const errMsg = "เปลี่ยนสถานะไม่สำเร็จ กรุณาลองใหม่อีกครั้ง";
         toast.error(errMsg);
         return fail(errMsg);
       }
@@ -300,11 +310,12 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           toast.error(result.error || "มอบหมายช่างไม่สำเร็จ");
           return result;
         }
-        void refresh().catch(() => {});
+        void refresh({ silent: true });
         return result;
-      } catch {
+      } catch (error) {
+        console.error("[assignTechnician] error:", error);
         setJobs(oldJobs);
-        const errMsg = "มอบหมายช่างไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต";
+        const errMsg = "มอบหมายช่างไม่สำเร็จ กรุณาลองใหม่อีกครั้ง";
         toast.error(errMsg);
         return fail(errMsg);
       }
@@ -368,12 +379,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        void refresh().catch(() => {});
+        void refresh({ silent: true });
         return result;
-      } catch {
+      } catch (error) {
+        console.error("[moveStock] error:", error);
         setInventory(oldInventory);
         setJobs(oldJobs);
-        const errMsg = "เบิก/ปรับสต๊อกไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต";
+        const errMsg = "เบิก/ปรับสต๊อกไม่สำเร็จ กรุณาลองใหม่อีกครั้ง";
         toast.error(errMsg);
         return fail(errMsg);
       }
@@ -397,9 +409,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           toast.error(result.error || "บันทึกข้อมูลอะไหล่ไม่สำเร็จ");
           return result;
         }
-        void refresh().catch(() => {});
+        void refresh({ silent: true });
         return result;
-      } catch {
+      } catch (error) {
+        console.error("[saveItem] error:", error);
         setInventory(oldInventory);
         const err = "บันทึกข้อมูลอะไหล่ไม่สำเร็จ";
         toast.error(err);
@@ -421,7 +434,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           toast.error(result.error || "อัปเดตผู้ใช้งานไม่สำเร็จ");
           return result;
         }
-        void refresh().catch(() => {});
+        void refresh({ silent: true });
         return result;
       } catch (error) {
         console.error("[updateUser] error:", error);
@@ -442,7 +455,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           toast.error(result.error || "ลบผู้ใช้งานไม่สำเร็จ");
           return result;
         }
-        void refresh().catch(() => {});
+        void refresh({ silent: true });
         return result;
       } catch (error) {
         console.error("[deleteUser] error:", error);
@@ -470,9 +483,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           toast.error(result.error || "บันทึกข้อมูลบริษัทไม่สำเร็จ");
           return result;
         }
-        void refresh().catch(() => {});
+        void refresh({ silent: true });
         return result;
-      } catch {
+      } catch (error) {
+        console.error("[updateCompany] error:", error);
         setCompany(oldCompany);
         const err = "บันทึกข้อมูลบริษัทไม่สำเร็จ";
         toast.error(err);
