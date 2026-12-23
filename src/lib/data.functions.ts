@@ -53,8 +53,12 @@ function sortJobItems<T extends { created_at?: unknown; id?: unknown }>(
 ): T[] {
   if (!Array.isArray(items)) return [];
   return [...items].sort((a, b) => {
-    const aTime = a.created_at ? Date.parse(String(a.created_at)) : Number.MAX_SAFE_INTEGER;
-    const bTime = b.created_at ? Date.parse(String(b.created_at)) : Number.MAX_SAFE_INTEGER;
+    const aTime = a.created_at
+      ? Date.parse(String(a.created_at))
+      : Number.MAX_SAFE_INTEGER;
+    const bTime = b.created_at
+      ? Date.parse(String(b.created_at))
+      : Number.MAX_SAFE_INTEGER;
     if (aTime !== bTime) return aTime - bTime;
     return String(a.id ?? "").localeCompare(String(b.id ?? ""));
   });
@@ -121,7 +125,10 @@ export const getAppData = createServerFn({ method: "GET" }).handler(
           .select(
             "*, repair_job_history(*), repair_job_photos(id), repair_job_items(*)",
           )
-          .order("created_at", { foreignTable: "repair_job_items", ascending: true })
+          .order("created_at", {
+            foreignTable: "repair_job_items",
+            ascending: true,
+          })
           .is("deleted_at", null)
           .order("created_at", { ascending: false }),
         admin
@@ -134,14 +141,23 @@ export const getAppData = createServerFn({ method: "GET" }).handler(
           .select("*")
           .order("created_at", { ascending: false }),
       ]);
-    if (
-      companyResult.error ||
-      profilesResult.error ||
-      jobsResult.error ||
-      itemsResult.error ||
-      txResult.error
-    )
-      throw new Error("โหลดข้อมูลระบบไม่สำเร็จ");
+
+    const queryErrors = [
+      companyResult.error && ["companies", companyResult.error],
+      profilesResult.error && ["profiles", profilesResult.error],
+      jobsResult.error && ["repair_jobs", jobsResult.error],
+      itemsResult.error && ["inventory_items", itemsResult.error],
+      txResult.error && ["inventory_transactions", txResult.error],
+    ].filter(Boolean) as Array<[string, unknown]>;
+
+    if (queryErrors.length > 0) {
+      for (const [table, err] of queryErrors) {
+        console.error(`[getAppData] ${table} error:`, err);
+      }
+      throw new Error(
+        `โหลดข้อมูลระบบไม่สำเร็จ (${queryErrors.map(([t]) => t).join(", ")})`,
+      );
+    }
 
     const profiles: Profile[] = (profilesResult.data ?? []).map((r) => {
       const row = r as Row;
