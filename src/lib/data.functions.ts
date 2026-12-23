@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import {
   allowedNextStatuses,
+  canRevertFromPendingReturn,
   generateJobNo,
   type InventoryItem,
   type InventoryTx,
@@ -304,6 +305,8 @@ const itemResultPatchSchema = z.object({
   result: z.string().max(5000).nullish(),
 });
 
+const returnReasonSchema = z.enum(["REPAIR_DONE", "NOT_APPROVED"]).nullish();
+
 const jobPatchSchema = z.object({
   customerName: z.string().max(200).nullish(),
   phone: z.string().max(40).nullish(),
@@ -321,6 +324,10 @@ const jobPatchSchema = z.object({
   result: z.string().max(5000).nullish(),
   note: z.string().max(5000).nullish(),
   appointmentAt: z.string().nullish(),
+  repairApprovedAt: z.string().nullish(),
+  repair_approved_at: z.string().nullish(),
+  returnReason: returnReasonSchema,
+  return_reason: returnReasonSchema,
   itemResults: z.array(itemResultPatchSchema).nullish(),
   items: z.array(jobItemSchema).min(1).nullish(),
 });
@@ -346,6 +353,13 @@ export const updateRepairJob = createServerFn({ method: "POST" })
         return fail("แก้ไขได้เฉพาะงานที่ได้รับมอบหมาย");
 
       const admin = supabaseAdmin();
+      const { data: currentRow } = await admin
+        .from("repair_jobs")
+        .select("*")
+        .eq("id", data.id)
+        .maybeSingle();
+      const jobRow = (currentRow ?? {}) as Row;
+
       const dbPatch: Row = {};
 
       if (data.patch.customerName != null)
@@ -374,6 +388,17 @@ export const updateRepairJob = createServerFn({ method: "POST" })
       if (data.patch.note !== undefined) dbPatch.note = data.patch.note;
       if (data.patch.appointmentAt !== undefined)
         dbPatch.appointment_at = data.patch.appointmentAt;
+
+      const approvedAt =
+        data.patch.repairApprovedAt ?? data.patch.repair_approved_at;
+      if (approvedAt !== undefined && "repair_approved_at" in jobRow) {
+        dbPatch.repair_approved_at = approvedAt;
+      }
+
+      const returnReason = data.patch.returnReason ?? data.patch.return_reason;
+      if (returnReason !== undefined && "return_reason" in jobRow) {
+        dbPatch.return_reason = returnReason;
+      }
 
       if (Array.isArray(data.patch.items) && data.patch.items.length > 0) {
         const first = data.patch.items[0];
@@ -505,6 +530,7 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
         "IN_PROGRESS",
         "WAITING_PARTS",
         "WAITING_APPROVAL",
+        "PENDING_RETURN",
         "COMPLETED",
         "CANCELLED",
       ]),
@@ -540,6 +566,19 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
         );
       }
 
+      const leavingPendingReturn =
+        job.status === "PENDING_RETURN" && data.to !== "PENDING_RETURN";
+      if (
+        leavingPendingReturn &&
+        data.to !== "COMPLETED" &&
+        data.to !== "CANCELLED" &&
+        !canRevertFromPendingReturn(profile.role)
+      ) {
+        return fail(
+          "เฉพาะผู้ดูแลระบบ (ADMIN) เท่านั้นที่ย้อนสถานะจากรอส่งเครื่องคืนได้",
+        );
+      }
+
       const isNoteOnlyLog = data.to === job.status && Boolean(data.note?.trim());
       const visitedStatuses = new Set<string>(
         (Array.isArray(job.history) ? job.history : [])
@@ -552,9 +591,11 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
         !isClosedJob &&
         data.to !== job.status &&
         visitedStatuses.has(data.to) &&
-        (profile.role === "ADMIN" ||
-          profile.role === "FRONT" ||
-          job.technicianId === profile.id);
+        (leavingPendingReturn
+          ? canRevertFromPendingReturn(profile.role)
+          : profile.role === "ADMIN" ||
+            profile.role === "FRONT" ||
+            job.technicianId === profile.id);
 
       const nextAllowed = (
         allowedNextStatuses as unknown as (
