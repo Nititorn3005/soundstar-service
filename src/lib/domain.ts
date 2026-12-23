@@ -26,6 +26,7 @@ export type JobStatus =
   | 'IN_PROGRESS'
   | 'WAITING_PARTS'
   | 'WAITING_APPROVAL'
+  | 'PENDING_RETURN'
   | 'COMPLETED'
   | 'CANCELLED'
 
@@ -37,6 +38,7 @@ export const STATUS_ORDER: JobStatus[] = [
   'IN_PROGRESS',
   'WAITING_PARTS',
   'WAITING_APPROVAL',
+  'PENDING_RETURN',
   'COMPLETED',
   'CANCELLED',
 ]
@@ -49,6 +51,7 @@ export const OPEN_STATUSES: JobStatus[] = [
   'IN_PROGRESS',
   'WAITING_PARTS',
   'WAITING_APPROVAL',
+  'PENDING_RETURN',
 ]
 
 export const STATUS_LABEL: Record<JobStatus, string> = {
@@ -59,6 +62,7 @@ export const STATUS_LABEL: Record<JobStatus, string> = {
   IN_PROGRESS: 'กำลังดำเนินการซ่อม',
   WAITING_PARTS: 'รออะไหล่',
   WAITING_APPROVAL: 'รอลูกค้าอนุมัติซ่อม',
+  PENDING_RETURN: 'รอส่งเครื่องคืน',
   COMPLETED: 'ซ่อมสำเร็จ',
   CANCELLED: 'ยกเลิกงาน',
 }
@@ -74,8 +78,16 @@ export const STATUS_TONE: Record<
   IN_PROGRESS: 'primary',
   WAITING_PARTS: 'warning',
   WAITING_APPROVAL: 'warning',
+  PENDING_RETURN: 'info',
   COMPLETED: 'success',
   CANCELLED: 'danger',
+}
+
+export type ReturnReason = 'REPAIR_DONE' | 'NOT_APPROVED'
+
+export const RETURN_REASON_LABEL: Record<ReturnReason, string> = {
+  REPAIR_DONE: 'ซ่อมเสร็จรอคืน',
+  NOT_APPROVED: 'ไม่อนุมัติซ่อมรอคืน',
 }
 
 export type UrgencyLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT'
@@ -133,6 +145,8 @@ export interface Job {
   repairApprovedAt?: string
   repair_approved_at?: string
   repairApprovedBy?: string
+  returnReason?: ReturnReason
+  return_reason?: ReturnReason
 }
 
 export interface RepairJob extends Job {
@@ -197,6 +211,21 @@ export function fmtDateTime(iso: string) {
   })
 }
 
+export function canEnterPendingReturn(job: Pick<Job, 'resolution' | 'result' | 'repairApprovedAt' | 'repair_approved_at' | 'notes'>): boolean {
+  const repairDone = Boolean(
+    (job.resolution && job.resolution.trim()) ||
+      (job.result && /สำเร็จ|เสร็จ|เรียบร้อย|ซ่อมแล้ว/i.test(job.result)),
+  )
+  const customerRejected = Boolean(
+    job.notes && /ไม่อนุมัติ|ไม่ซ่อม|ปฏิเสธ/i.test(job.notes),
+  )
+  return repairDone || customerRejected
+}
+
+export function canRevertFromPendingReturn(role?: Role | string | null): boolean {
+  return role === 'ADMIN'
+}
+
 export function allowedNextStatuses(currentStatus: JobStatus): JobStatus[] {
   switch (currentStatus) {
     case 'RECEIVED':
@@ -206,19 +235,22 @@ export function allowedNextStatuses(currentStatus: JobStatus): JobStatus[] {
     case 'ASSIGNED':
       return ['SCHEDULED', 'IN_PROGRESS', 'WAITING_PARTS', 'CANCELLED']
     case 'SCHEDULED':
-      return ['IN_PROGRESS', 'WAITING_PARTS', 'WAITING_APPROVAL', 'CANCELLED']
+      return ['IN_PROGRESS', 'WAITING_PARTS', 'WAITING_APPROVAL', 'PENDING_RETURN', 'CANCELLED']
     case 'IN_PROGRESS':
       return [
         'SCHEDULED',
         'WAITING_PARTS',
         'WAITING_APPROVAL',
+        'PENDING_RETURN',
         'COMPLETED',
         'CANCELLED',
       ]
     case 'WAITING_PARTS':
-      return ['SCHEDULED', 'IN_PROGRESS', 'WAITING_APPROVAL', 'CANCELLED']
+      return ['SCHEDULED', 'IN_PROGRESS', 'WAITING_APPROVAL', 'PENDING_RETURN', 'CANCELLED']
     case 'WAITING_APPROVAL':
-      return ['IN_PROGRESS', 'COMPLETED', 'CANCELLED']
+      return ['IN_PROGRESS', 'PENDING_RETURN', 'COMPLETED', 'CANCELLED']
+    case 'PENDING_RETURN':
+      return ['COMPLETED', 'CANCELLED']
     case 'COMPLETED':
     case 'CANCELLED':
       return []
@@ -229,7 +261,7 @@ export function allowedNextStatuses(currentStatus: JobStatus): JobStatus[] {
 
 export function isOverdue(dueDate?: string, status?: JobStatus): boolean {
   if (!dueDate || !status) return false
-  if (status === 'COMPLETED' || status === 'CANCELLED') return false
+  if (status === 'COMPLETED' || status === 'CANCELLED' || status === 'PENDING_RETURN') return false
   const due = new Date(dueDate).getTime()
   const now = new Date().getTime()
   return due < now
