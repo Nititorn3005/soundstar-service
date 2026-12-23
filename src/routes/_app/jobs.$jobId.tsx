@@ -145,7 +145,7 @@ function detectReturnReason(job: RepairJob): ReturnReason {
     ? [...job.history]
         .reverse()
         .slice(0, 3)
-        .map((h) => `${h.note ?? ''} ${h.reason ?? ''}`)
+        .map((h) => `${h.note ?? ''} ${(h as { reason?: string }).reason ?? ''}`)
         .join(' ')
     : ''
   const combined = `${latestHistoryText} ${job.notes ?? ''}`
@@ -1396,9 +1396,9 @@ function JobView({ job }: { job: RepairJob }) {
                   label="วันที่นัดหมาย"
                   value={
                     apptAt ? (
-                      <span className={cn(isOverdue(job) && 'font-semibold text-destructive')}>
+                      <span className={cn(isOverdue(apptAt, job.status) && 'font-semibold text-destructive')}>
                         {fmtDateTime(apptAt)}
-                        {isOverdue(job) && ' (เกินนัด)'}
+                        {isOverdue(apptAt, job.status) && ' (เกินนัด)'}
                       </span>
                     ) : isUnscheduledAssign ? (
                       <span className="whitespace-nowrap font-semibold text-rose-600">ยังไม่ระบุ</span>
@@ -2182,6 +2182,25 @@ function RepairNotes({ job, items, editable }: { job: RepairJob; items: Normaliz
     }))
   }
 
+  const renderMachineHeader = (it: NormalizedJobItem, idx: number) => {
+    const bm = formatBrandModel(it)
+    const sn = it.serialNo && it.serialNo.trim() !== '-' ? it.serialNo.trim() : ''
+    return (
+      <div className="mb-3 rounded-lg border border-border/70 bg-muted/40 px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-bold text-primary">
+            {items.length > 1 ? `เครื่องที่ ${idx + 1}/${items.length}` : 'เครื่องซ่อม'} · {bm}
+          </span>
+          <span className="text-[11px] text-muted-foreground">{it.machineType}</span>
+        </div>
+        <p className="mt-0.5 text-[11px] text-muted-foreground">
+          {sn ? `S/N: ${sn}` : 'ไม่ระบุ S/N'}
+          {it.symptom ? ` · อาการ: ${it.symptom}` : ''}
+        </p>
+      </div>
+    )
+  }
+
   return (
     <Panel title={items.length > 1 ? `ผลการตรวจสอบและการซ่อม (${items.length} เครื่อง)` : 'ผลการตรวจสอบและการซ่อม'}>
       <form
@@ -2191,11 +2210,30 @@ function RepairNotes({ job, items, editable }: { job: RepairJob; items: Normaliz
           setSaving(true)
           try {
             const first = notesByItem[items[0]?.id] ?? { diagnosis: '', resolution: '', result: '' }
-            const res = await updateJob(job.id, {
+            const updatedItems = items.map((it) => {
+              const entry = notesByItem[it.id] ?? {
+                diagnosis: it.diagnosis ?? '',
+                resolution: it.resolution ?? '',
+                result: it.result ?? '',
+              }
+              return {
+                ...it,
+                diagnosis: entry.diagnosis.trim() || undefined,
+                resolution: entry.resolution.trim() || undefined,
+                result: entry.result.trim() || undefined,
+              }
+            })
+
+            const payload: Record<string, unknown> = {
               diagnosis: first.diagnosis.trim() || undefined,
               resolution: first.resolution.trim() || undefined,
               result: first.result.trim() || undefined,
-            })
+            }
+            if (items.length > 1 || Array.isArray((job as RepairJob & { items?: unknown }).items)) {
+              payload.items = updatedItems
+            }
+
+            const res = await updateJob(job.id, payload as Partial<RepairJob>)
             if (res.ok) toast.success('บันทึกผลการซ่อมแล้ว')
             else toast.error(res.error)
           } finally {
@@ -2203,7 +2241,7 @@ function RepairNotes({ job, items, editable }: { job: RepairJob; items: Normaliz
           }
         }}
       >
-        {items.map((it) => {
+        {items.map((it, idx) => {
           const entry = notesByItem[it.id] ?? {
             diagnosis: it.diagnosis ?? '',
             resolution: it.resolution ?? '',
@@ -2211,45 +2249,51 @@ function RepairNotes({ job, items, editable }: { job: RepairJob; items: Normaliz
           }
           const hasCustomResult = Boolean(entry.result && !REPAIR_RESULT_OPTIONS.includes(entry.result))
           return editable ? (
-            <div key={it.id} className="grid gap-3">
-              <Field label="ผลการตรวจสอบ" htmlFor={`diagnosis-${it.id}`}>
-                <Textarea
-                  id={`diagnosis-${it.id}`}
-                  value={entry.diagnosis}
-                  onChange={(e) => updateField(it.id, 'diagnosis', e.target.value)}
-                  rows={2}
-                />
-              </Field>
-              <Field label="วิธีแก้ไข" htmlFor={`resolution-${it.id}`}>
-                <Textarea
-                  id={`resolution-${it.id}`}
-                  value={entry.resolution}
-                  onChange={(e) => updateField(it.id, 'resolution', e.target.value)}
-                  rows={2}
-                />
-              </Field>
-              <Field label="ผลการซ่อม" htmlFor={`result-${it.id}`}>
-                <select
-                  id={`result-${it.id}`}
-                  className="native-select"
-                  value={entry.result}
-                  onChange={(e) => updateField(it.id, 'result', e.target.value)}
-                >
-                  <option value="">— เลือกผลการซ่อม —</option>
-                  {hasCustomResult && <option value={entry.result}>{entry.result}</option>}
-                  {REPAIR_RESULT_OPTIONS.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
-                </select>
-              </Field>
+            <div key={it.id} className="rounded-xl border border-border/80 p-3">
+              {renderMachineHeader(it, idx)}
+              <div className="grid gap-3">
+                <Field label="ผลการตรวจสอบ" htmlFor={`diagnosis-${it.id}`}>
+                  <Textarea
+                    id={`diagnosis-${it.id}`}
+                    value={entry.diagnosis}
+                    onChange={(e) => updateField(it.id, 'diagnosis', e.target.value)}
+                    rows={2}
+                  />
+                </Field>
+                <Field label="วิธีแก้ไข" htmlFor={`resolution-${it.id}`}>
+                  <Textarea
+                    id={`resolution-${it.id}`}
+                    value={entry.resolution}
+                    onChange={(e) => updateField(it.id, 'resolution', e.target.value)}
+                    rows={2}
+                  />
+                </Field>
+                <Field label="ผลการซ่อม" htmlFor={`result-${it.id}`}>
+                  <select
+                    id={`result-${it.id}`}
+                    className="native-select"
+                    value={entry.result}
+                    onChange={(e) => updateField(it.id, 'result', e.target.value)}
+                  >
+                    <option value="">— เลือกผลการซ่อม —</option>
+                    {hasCustomResult && <option value={entry.result}>{entry.result}</option>}
+                    {REPAIR_RESULT_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
             </div>
           ) : (
-            <div key={it.id} className="grid gap-2">
-              <Item label="ผลการตรวจสอบ" value={it.diagnosis} />
-              <Item label="วิธีแก้ไข" value={it.resolution} />
-              <Item label="ผลการซ่อม" value={it.result} />
+            <div key={it.id} className="rounded-xl border border-border/80 p-3">
+              {renderMachineHeader(it, idx)}
+              <div className="grid gap-2">
+                <Item label="ผลการตรวจสอบ" value={it.diagnosis} />
+                <Item label="วิธีแก้ไข" value={it.resolution} />
+                <Item label="ผลการซ่อม" value={it.result} />
+              </div>
             </div>
           )
         })}
