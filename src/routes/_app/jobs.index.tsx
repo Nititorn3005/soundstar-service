@@ -6,7 +6,7 @@ import {
   ClipboardList,
   Clock,
   Layers,
-  PackageClock,
+  Package,
   PlusCircle,
   ScanBarcode,
   Search,
@@ -128,7 +128,7 @@ function getReturnSubBadge(job: RepairJob): {
     ? [...job.history]
         .reverse()
         .slice(0, 3)
-        .map((h) => `${h.note ?? ''} ${h.reason ?? ''}`)
+        .map((h) => `${h.note ?? ''} ${(h as { reason?: string }).reason ?? ''}`)
         .join(' ')
     : ''
   const combined = `${latestHistoryText} ${job.note ?? ''}`
@@ -250,9 +250,15 @@ function getElapsedBadge(job: RepairJob): {
   }
 }
 
+function isJobOverdue(job: RepairJob): boolean {
+  if (isPendingReturnStatus(job.status)) return false
+  const due = (job as RepairJob & { dueDate?: string }).dueDate ?? job.appointmentAt
+  return isOverdue(due, job.status)
+}
+
 function isAttentionNeeded(job: RepairJob): boolean {
   if (isPendingReturnStatus(job.status)) return false
-  return isOverdue(job) || getStaleDays(job) >= 2
+  return isJobOverdue(job) || getStaleDays(job) >= 2
 }
 
 function formatMachineTitle(job: RepairJob): string {
@@ -589,7 +595,7 @@ function JobsList() {
   const waitingCount = jobs.filter((j) => isWaitingStatus(j.status)).length
   const pendingReturnCount = jobs.filter((j) => isPendingReturnStatus(j.status)).length
 
-  const overdueCount = jobs.filter((j) => !isPendingReturnStatus(j.status) && isOverdue(j)).length
+  const overdueCount = jobs.filter((j) => isJobOverdue(j)).length
   const attentionCount = jobs.filter((j) => isAttentionNeeded(j)).length
 
   const needle = q.trim().toLowerCase()
@@ -700,7 +706,7 @@ function JobsList() {
               : 'border-border bg-card text-muted-foreground hover:bg-muted/60 hover:text-foreground',
           )}
         >
-          <PackageClock className="size-3.5 text-sky-600" />
+          <Package className="size-3.5 text-sky-600" />
           รออะไหล่ / รออนุมัติ ({waitingCount})
         </button>
 
@@ -843,7 +849,7 @@ function JobsList() {
           {/* Mobile: ticket cards */}
           <ul className="grid gap-3 md:hidden">
             {rows.map((j) => {
-              const overdue = !isPendingReturnStatus(j.status) && isOverdue(j)
+              const overdue = isJobOverdue(j)
               const elapsed = getElapsedBadge(j)
               const serials = getAllSerials(j)
               const symptomDisp = formatSymptomDisplay(j, serials)
@@ -922,7 +928,7 @@ function JobsList() {
               </TableHeader>
               <TableBody>
                 {rows.map((j) => {
-                  const overdue = !isPendingReturnStatus(j.status) && isOverdue(j)
+                  const overdue = isJobOverdue(j)
                   const elapsed = getElapsedBadge(j)
                   const serials = getAllSerials(j)
                   const symptomDisp = formatSymptomDisplay(j, serials)
