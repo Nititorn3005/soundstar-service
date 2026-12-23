@@ -77,6 +77,41 @@ function isJobApprovedForRepair(job: RepairJob): boolean {
   return Boolean(j.repairApprovedAt || j.repair_approved_at)
 }
 
+function isRepairCompleted(job: RepairJob): boolean {
+  const j = job as RepairJob & {
+    repairCompletedAt?: string
+    repair_completed_at?: string
+    readyForApproval?: boolean
+    ready_for_approval?: boolean
+    itemResults?: Array<{ result?: string }>
+  }
+
+  if (
+    Boolean(
+      j.repairCompletedAt ||
+        j.repair_completed_at ||
+        j.readyForApproval ||
+        j.ready_for_approval,
+    )
+  ) {
+    return true
+  }
+
+  const text = [
+    job.result,
+    ...(Array.isArray(j.itemResults) ? j.itemResults.map((x) => x?.result) : []),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
+
+  return (
+    text.includes('ซ่อมสำเร็จ') ||
+    text.includes('ใช้งานได้ปกติ') ||
+    text.includes('เปลี่ยนอะไหล่แล้ว')
+  )
+}
+
 function ApprovalsPage() {
   const { jobs, inventory, updateJob, changeStatus, profileName, currentUser } = useAppStore()
 
@@ -113,9 +148,14 @@ function ApprovalsPage() {
     )
   }, [jobs, quoteTab])
 
-  // ใบงานสำหรับแท็บ 2: รออนุมัติปิดงาน (ดึงงานที่กำลังดำเนินการมาให้ตรวจรับ)
+  // ใบงานสำหรับแท็บ 2: รออนุมัติปิดงาน (เฉพาะงานที่ช่างบันทึกว่าซ่อมสำเร็จแล้ว และยังไม่ปิด/ยกเลิก)
   const completionJobs = React.useMemo(() => {
-    return jobs.filter((j) => j.status === 'IN_PROGRESS')
+    return jobs.filter(
+      (j) =>
+        j.status !== 'COMPLETED' &&
+        j.status !== 'CANCELLED' &&
+        isRepairCompleted(j),
+    )
   }, [jobs])
 
   const getEstimatedTotal = React.useCallback(
@@ -247,6 +287,10 @@ function ApprovalsPage() {
       toast.error('เฉพาะผู้ดูแลระบบหรือผู้ที่ได้รับอนุญาตเท่านั้นที่อนุมัติปิดงานได้')
       return
     }
+    if (!isRepairCompleted(job)) {
+      toast.error('ใบงานนี้ยังไม่ผ่านเกณฑ์ซ่อมสำเร็จ ไม่สามารถอนุมัติปิดงานได้')
+      return
+    }
     setUpdatingId(job.id)
     try {
       const res = await changeStatus(
@@ -376,7 +420,7 @@ function ApprovalsPage() {
           )}
         >
           <ClipboardCheck className="size-4" />
-          2. ตรวจรับ / อนุมัติปิดงาน (หลังซ่อม)
+          2. ตรวจรับ / อนุมัติปิดงาน (ซ่อมสำเร็จแล้ว)
           {kpi.completionCount > 0 && (
             <span className="rounded-full bg-sky-600 px-2 py-0.5 text-[11px] font-bold text-white">
               {kpi.completionCount}
@@ -417,7 +461,7 @@ function ApprovalsPage() {
             <ClipboardCheck className="size-4 text-sky-600" />
           </div>
           <p className="mt-1.5 text-2xl font-bold">{kpi.completionCount} ใบงาน</p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">กำลังดำเนินการ</p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">บันทึกผลซ่อมสำเร็จแล้ว</p>
         </div>
 
         <div className="rounded-2xl border border-border bg-card p-4 shadow-xs">
@@ -651,7 +695,7 @@ function ApprovalsPage() {
             </div>
             <p className="text-xs text-muted-foreground">
               {canApprove
-                ? 'คุณมีสิทธิ์ตรวจรับและอนุมัติปิดงานได้ทันที'
+                ? 'แสดงเฉพาะใบงานที่ช่างบันทึกว่าซ่อมสำเร็จแล้ว'
                 : 'เฉพาะผู้ดูแลระบบหรือผู้ที่ได้รับอนุญาตเท่านั้นที่อนุมัติปิดงานได้'}
             </p>
           </div>
@@ -661,7 +705,7 @@ function ApprovalsPage() {
               <EmptyState
                 icon={ClipboardCheck}
                 title="ไม่มีงานที่รอตรวจรับปิดงาน"
-                description="งานที่ช่างกำลังดำเนินการซ่อมจะแสดงที่นี่เพื่อให้ตรวจสอบก่อนปิดงาน"
+                description="เฉพาะใบงานที่ช่างบันทึกผลว่าซ่อมสำเร็จแล้วเท่านั้นจึงจะแสดงที่นี่"
               />
             ) : (
               <table className="w-full min-w-[820px] border-collapse text-left text-xs">
@@ -733,7 +777,7 @@ function ApprovalsPage() {
                                 <Button
                                   type="button"
                                   size="sm"
-                                  disabled={updatingId === job.id}
+                                  disabled={updatingId === job.id || !isRepairCompleted(job)}
                                   onClick={() => handleApproveCompletion(job)}
                                   className="h-7 bg-emerald-600 px-2.5 text-[11px] text-white hover:bg-emerald-700"
                                 >
