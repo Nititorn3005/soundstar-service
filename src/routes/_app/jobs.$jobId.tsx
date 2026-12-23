@@ -1856,9 +1856,27 @@ function JobView({ job }: { job: RepairJob }) {
         ) : (
           <div className="mt-2 border border-black p-2 text-[11px]">
             <p className="font-bold">บันทึกผลการตรวจสอบ / อะไหล่ที่ใช้</p>
-            <p className="mt-1">ผลการตรวจสอบ: {job.diagnosis || '........................................................'}</p>
-            <p className="mt-1">วิธีแก้ไข: {job.resolution || '........................................................'}</p>
-            <p className="mt-1">ผลการซ่อม: {job.result || '........................................................'}</p>
+            {jobItems.length > 1 ? (
+              <div className="mt-1 space-y-2">
+                {jobItems.map((it, idx) => (
+                  <div key={it.id} className="border-t border-neutral-300 pt-1 first:border-t-0 first:pt-0">
+                    <p className="font-semibold">
+                      เครื่องที่ {idx + 1}/{jobItems.length} · {formatBrandModel(it)}
+                      {it.serialNo && it.serialNo !== '-' ? ` (S/N: ${it.serialNo})` : ''}
+                    </p>
+                    <p>ผลการตรวจสอบ: {it.diagnosis || '........................................................'}</p>
+                    <p>วิธีแก้ไข: {it.resolution || '........................................................'}</p>
+                    <p>ผลการซ่อม: {it.result || '........................................................'}</p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <>
+                <p className="mt-1">ผลการตรวจสอบ: {job.diagnosis || '........................................................'}</p>
+                <p className="mt-1">วิธีแก้ไข: {job.resolution || '........................................................'}</p>
+                <p className="mt-1">ผลการซ่อม: {job.result || '........................................................'}</p>
+              </>
+            )}
           </div>
         )}
 
@@ -2224,10 +2242,25 @@ function RepairNotes({ job, items, editable }: { job: RepairJob; items: Normaliz
               }
             })
 
+            const itemResults = items.map((it) => {
+              const entry = notesByItem[it.id] ?? {
+                diagnosis: it.diagnosis ?? '',
+                resolution: it.resolution ?? '',
+                result: it.result ?? '',
+              }
+              return {
+                id: it.id,
+                diagnosis: entry.diagnosis.trim() || null,
+                resolution: entry.resolution.trim() || null,
+                result: entry.result.trim() || null,
+              }
+            })
+
             const payload: Record<string, unknown> = {
               diagnosis: first.diagnosis.trim() || undefined,
               resolution: first.resolution.trim() || undefined,
               result: first.result.trim() || undefined,
+              itemResults,
             }
             if (items.length > 1 || Array.isArray((job as RepairJob & { items?: unknown }).items)) {
               payload.items = updatedItems
