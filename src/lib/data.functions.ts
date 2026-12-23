@@ -48,6 +48,18 @@ function hasCanApproveClose(row: Row | null | undefined, role?: Role): boolean {
   return Boolean(row.can_approve_close ?? row.can_approve);
 }
 
+function sortJobItems<T extends { created_at?: unknown; id?: unknown }>(
+  items: T[] | null | undefined,
+): T[] {
+  if (!Array.isArray(items)) return [];
+  return [...items].sort((a, b) => {
+    const aTime = a.created_at ? Date.parse(String(a.created_at)) : Number.MAX_SAFE_INTEGER;
+    const bTime = b.created_at ? Date.parse(String(b.created_at)) : Number.MAX_SAFE_INTEGER;
+    if (aTime !== bTime) return aTime - bTime;
+    return String(a.id ?? "").localeCompare(String(b.id ?? ""));
+  });
+}
+
 async function viewerWithRole(roles?: Role[]) {
   const viewer = await requireViewer();
   if (roles && !roles.includes(viewer.profile.role))
@@ -61,6 +73,7 @@ async function loadJob(id: string): Promise<RepairJob | null> {
     .select(
       "*, repair_job_history(*), repair_job_photos(id), repair_job_items(*)",
     )
+    .order("created_at", { foreignTable: "repair_job_items", ascending: true })
     .eq("id", id)
     .is("deleted_at", null)
     .maybeSingle();
@@ -69,6 +82,13 @@ async function loadJob(id: string): Promise<RepairJob | null> {
     throw new Error(dbError);
   }
   if (!data) return null;
+
+  const row = data as Row;
+  const normalizedJobRow: Row = {
+    ...row,
+    repair_job_items: sortJobItems(row.repair_job_items as Row[] | undefined),
+  };
+
   const { data: txRows, error: txError } = await supabaseAdmin()
     .from("inventory_transactions")
     .select("*")
@@ -76,7 +96,7 @@ async function loadJob(id: string): Promise<RepairJob | null> {
     .order("created_at");
   if (txError) throw new Error(dbError);
   const txs = toTransactions(txRows ?? [], []);
-  return toJob(data, partsByJob(txs).get(id) ?? []);
+  return toJob(normalizedJobRow, partsByJob(txs).get(id) ?? []);
 }
 
 export const getAppData = createServerFn({ method: "GET" }).handler(
@@ -101,6 +121,7 @@ export const getAppData = createServerFn({ method: "GET" }).handler(
           .select(
             "*, repair_job_history(*), repair_job_photos(id), repair_job_items(*)",
           )
+          .order("created_at", { foreignTable: "repair_job_items", ascending: true })
           .is("deleted_at", null)
           .order("created_at", { ascending: false }),
         admin
@@ -150,7 +171,18 @@ export const getAppData = createServerFn({ method: "GET" }).handler(
         ? (jobsResult.data ?? []).filter((r) => r.technician_id === profile.id)
         : (jobsResult.data ?? []);
     const jobParts = partsByJob(transactions);
-    const jobs = jobRows.map((r) => toJob(r, jobParts.get(r.id) ?? []));
+    const jobs = jobRows.map((r) => {
+      const row = r as Row;
+      return toJob(
+        {
+          ...row,
+          repair_job_items: sortJobItems(
+            row.repair_job_items as Row[] | undefined,
+          ),
+        },
+        jobParts.get(r.id) ?? [],
+      );
+    });
 
     return {
       currentUser,
@@ -285,7 +317,13 @@ export const createRepairJob = createServerFn({ method: "POST" })
           symptom: item.symptom,
           details: (item.details || "").trim() || null,
         }));
-        await admin.from("repair_job_items").insert(itemRows);
+        const { error: itemInsertErr } = await admin
+          .from("repair_job_items")
+          .insert(itemRows);
+        if (itemInsertErr) {
+          console.error("[createRepairJob] itemInsertErr:", itemInsertErr);
+          return fail(itemInsertErr.message || dbError);
+        }
       }
 
       const job = await loadJob(createdJob.id);
@@ -411,10 +449,11 @@ export const updateRepairJob = createServerFn({ method: "POST" })
         dbPatch.symptom = first.symptom;
         dbPatch.details = (first.details || "").trim() || null;
 
-        const { data: existingRows } = await admin
+        const { data: existingRows, error: existingErr } = await admin
           .from("repair_job_items")
           .select("id")
           .eq("job_id", data.id);
+        if (existingErr) return fail(existingErr.message || dbError);
 
         const existingIds = new Set(
           (existingRows ?? []).map((r) => String(r.id)),
@@ -430,11 +469,12 @@ export const updateRepairJob = createServerFn({ method: "POST" })
 
         for (const oldId of existingIds) {
           if (!keepIds.has(oldId)) {
-            await admin
+            const { error: delErr } = await admin
               .from("repair_job_items")
               .delete()
               .eq("id", oldId)
               .eq("job_id", data.id);
+            if (delErr) return fail(delErr.message || dbError);
           }
         }
 
@@ -485,20 +525,25 @@ export const updateRepairJob = createServerFn({ method: "POST" })
         data.patch.itemResults.length > 0
       ) {
         for (const itemRes of data.patch.itemResults) {
-          if (UUID_REGEX.test(itemRes.id)) {
-            const { error: itemErr } = await admin
-              .from("repair_job_items")
-              .update({
-                diagnosis: itemRes.diagnosis ?? null,
-                resolution: itemRes.resolution ?? null,
-                result: itemRes.result ?? null,
-              })
-              .eq("id", itemRes.id)
-              .eq("job_id", data.id);
-            if (itemErr) {
-              console.error("[updateRepairJob] item update error:", itemErr);
-              return fail(itemErr.message || dbError);
-            }
+          if (!UUID_REGEX.test(itemRes.id)) {
+            return fail(`รหัสรายการเครื่องไม่ถูกต้อง: ${itemRes.id}`);
+          }
+          const { data: updatedRows, error: itemErr } = await admin
+            .from("repair_job_items")
+            .update({
+              diagnosis: itemRes.diagnosis ?? null,
+              resolution: itemRes.resolution ?? null,
+              result: itemRes.result ?? null,
+            })
+            .eq("id", itemRes.id)
+            .eq("job_id", data.id)
+            .select("id");
+          if (itemErr) {
+            console.error("[updateRepairJob] item update error:", itemErr);
+            return fail(itemErr.message || dbError);
+          }
+          if (!updatedRows || updatedRows.length === 0) {
+            return fail("ไม่พบรายการเครื่องที่ต้องการบันทึกผล");
           }
         }
       }
