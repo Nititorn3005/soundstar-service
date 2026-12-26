@@ -315,3 +315,32 @@ export function toJob(r: Row, parts: JobPart[]): RepairJob {
     parts,
   } as RepairJob
 }
+
+export interface ApplianceModelRow {
+  id: string
+  appliance_type: string
+  brand: string
+  model: string
+  is_active?: boolean | null
+  created_at?: string | null
+}
+
+export interface ApplianceModelDTO {
+  id: string
+  applianceType: string
+  brand: string
+  model: string
+  isActive: boolean
+  createdAt?: string
+}
+
+export function toApplianceModel(r: Row): ApplianceModelDTO {
+  return {
+    id: String(r.id ?? ''),
+    applianceType: String(r.appliance_type ?? '').trim(),
+    brand: String(r.brand ?? '').trim(),
+    model: String(r.model ?? '').trim(),
+    isActive: r.is_active == null ? true : Boolean(r.is_active),
+    createdAt: str(r.created_at),
+  }
+}
