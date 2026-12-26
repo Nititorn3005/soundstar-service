@@ -260,6 +260,13 @@ export function toJob(r: Row, parts: JobPart[]): RepairJob {
   const baseBm = splitBrandModel(r)
   const history = mergeJobHistory(r)
   const items = mapJobItems(r, baseBm)
+  const appointmentAt = str(r.appointment_at ?? r.appointmentAt)
+  const returnAppointmentAt = str(
+    r.return_appointment_at ?? r.returnAppointmentAt,
+  )
+  const returnAppointmentNote = cleanNote(
+    r.return_appointment_note ?? r.returnAppointmentNote,
+  )
   const repairApprovedAt = str(r.repair_approved_at ?? r.repairApprovedAt)
   const completionRequestedAt = str(
     r.completion_requested_at ?? r.completionRequestedAt,
@@ -282,7 +289,11 @@ export function toJob(r: Row, parts: JobPart[]): RepairJob {
     items,
     receivedBy: r.created_by,
     technicianId: str(r.technician_id),
-    appointmentAt: str(r.appointment_at),
+    appointmentAt,
+    returnAppointmentAt,
+    return_appointment_at: returnAppointmentAt,
+    returnAppointmentNote,
+    return_appointment_note: returnAppointmentNote,
     urgency: ((r.urgency as Urgency) ?? 'NORMAL') as Urgency,
     status: toStatus(r.status),
     note: cleanNote(r.note),
