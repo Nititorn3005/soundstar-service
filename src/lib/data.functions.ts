@@ -231,12 +231,14 @@ export const getAppData = createServerFn({ method: "GET" }).handler(
 
 const jobItemSchema = z.object({
   id: z.string().optional(),
-  applianceType: z.string().trim().min(1).max(120),
-  brand: z.string().trim().min(1).max(120),
+  applianceType: z.string().trim().max(120).nullish(),
+  machineType: z.string().trim().max(120).nullish(),
+  brand: z.string().trim().max(120).nullish(),
   model: z.string().trim().max(120).nullish(),
   serialNumber: z.string().max(120).nullish(),
+  serialNo: z.string().max(120).nullish(),
   purchaseDate: z.string().nullish(),
-  symptom: z.string().trim().min(1).max(2000),
+  symptom: z.string().trim().max(2000).nullish(),
   details: z.string().max(5000).nullish(),
 });
 
@@ -272,13 +274,13 @@ export const createRepairJob = createServerFn({ method: "POST" })
       const admin = supabaseAdmin();
       const firstItem = data.items?.[0];
       const applianceType =
-        firstItem?.applianceType || data.machineType || "อื่นๆ";
-      const brand = firstItem?.brand || data.brand || "-";
+        (firstItem?.applianceType || firstItem?.machineType || data.machineType || "อื่นๆ").trim() || "อื่นๆ";
+      const brand = (firstItem?.brand || data.brand || "-").trim() || "-";
       const model = (firstItem?.model || data.model || "").trim() || "-";
       const serialNumber =
-        (firstItem?.serialNumber || data.serialNo || "").trim() || null;
+        (firstItem?.serialNumber ?? firstItem?.serialNo ?? data.serialNo ?? "").trim() || null;
       const purchaseDate = (firstItem?.purchaseDate || "").trim() || null;
-      const symptom = firstItem?.symptom || data.symptom || "-";
+      const symptom = (firstItem?.symptom || data.symptom || "-").trim() || "-";
       const details = (firstItem?.details || data.details || "").trim() || null;
 
       const combinedNote =
@@ -343,12 +345,12 @@ export const createRepairJob = createServerFn({ method: "POST" })
       if (data.items && data.items.length > 0) {
         const itemRows = data.items.map((item) => ({
           job_id: createdJob.id,
-          appliance_type: item.applianceType,
-          brand: item.brand,
+          appliance_type: (item.applianceType || item.machineType || "อื่นๆ").trim() || "อื่นๆ",
+          brand: (item.brand || "-").trim() || "-",
           model: (item.model || "").trim() || "-",
-          serial_number: (item.serialNumber || "").trim() || null,
+          serial_number: (item.serialNumber ?? item.serialNo ?? "").trim() || null,
           purchase_date: (item.purchaseDate || "").trim() || null,
-          symptom: item.symptom,
+          symptom: (item.symptom || "-").trim() || "-",
           details: (item.details || "").trim() || null,
         }));
         const { error: itemInsertErr } = await admin
@@ -514,15 +516,26 @@ export const updateRepairJob = createServerFn({ method: "POST" })
       }
 
       if (Array.isArray(data.patch.items) && data.patch.items.length > 0) {
-        const first = data.patch.items[0];
-        const firstModel = (first.model || "").trim() || "-";
+        const normalizedItems = data.patch.items.map((it) => ({
+          id: it.id,
+          applianceType:
+            (it.applianceType || it.machineType || "อื่นๆ").trim() || "อื่นๆ",
+          brand: (it.brand || "-").trim() || "-",
+          model: (it.model || "").trim() || "-",
+          serialNumber:
+            (it.serialNumber ?? it.serialNo ?? "").trim() || null,
+          symptom: (it.symptom || "-").trim() || "-",
+          details: (it.details || "").trim() || null,
+        }));
+
+        const first = normalizedItems[0];
         dbPatch.appliance_type = first.applianceType;
         dbPatch.brand = first.brand;
-        dbPatch.model = firstModel;
-        dbPatch.brand_model = `${first.brand} ${firstModel}`.trim();
-        dbPatch.serial_number = (first.serialNumber || "").trim() || null;
+        dbPatch.model = first.model;
+        dbPatch.brand_model = `${first.brand} ${first.model}`.trim();
+        dbPatch.serial_number = first.serialNumber;
         dbPatch.symptom = first.symptom;
-        dbPatch.details = (first.details || "").trim() || null;
+        dbPatch.details = first.details;
 
         const { data: existingRows, error: existingErr } = await admin
           .from("repair_job_items")
@@ -534,7 +547,7 @@ export const updateRepairJob = createServerFn({ method: "POST" })
           (existingRows ?? []).map((r) => String(r.id)),
         );
         const keepIds = new Set(
-          data.patch.items
+          normalizedItems
             .map((it) => it.id)
             .filter(
               (id): id is string =>
@@ -554,15 +567,15 @@ export const updateRepairJob = createServerFn({ method: "POST" })
         }
 
         const toInsert: Row[] = [];
-        for (let idx = 0; idx < data.patch.items.length; idx++) {
-          const item = data.patch.items[idx];
+        for (let idx = 0; idx < normalizedItems.length; idx++) {
+          const item = normalizedItems[idx];
           const itemFields = {
             appliance_type: item.applianceType,
             brand: item.brand,
-            model: (item.model || "").trim() || "-",
-            serial_number: (item.serialNumber || "").trim() || null,
+            model: item.model,
+            serial_number: item.serialNumber,
             symptom: item.symptom,
-            details: (item.details || "").trim() || null,
+            details: item.details,
           };
 
           if (item.id && UUID_REGEX.test(item.id) && existingIds.has(item.id)) {
