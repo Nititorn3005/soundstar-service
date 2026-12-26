@@ -26,6 +26,7 @@ export type JobStatus =
   | 'IN_PROGRESS'
   | 'WAITING_PARTS'
   | 'WAITING_APPROVAL'
+  | 'PENDING_COMPLETION'
   | 'PENDING_RETURN'
   | 'COMPLETED'
   | 'CANCELLED'
@@ -38,6 +39,7 @@ export const STATUS_ORDER: JobStatus[] = [
   'IN_PROGRESS',
   'WAITING_PARTS',
   'WAITING_APPROVAL',
+  'PENDING_COMPLETION',
   'PENDING_RETURN',
   'COMPLETED',
   'CANCELLED',
@@ -51,6 +53,7 @@ export const OPEN_STATUSES: JobStatus[] = [
   'IN_PROGRESS',
   'WAITING_PARTS',
   'WAITING_APPROVAL',
+  'PENDING_COMPLETION',
   'PENDING_RETURN',
 ]
 
@@ -62,6 +65,7 @@ export const STATUS_LABEL: Record<JobStatus, string> = {
   IN_PROGRESS: 'กำลังดำเนินการซ่อม',
   WAITING_PARTS: 'รออะไหล่',
   WAITING_APPROVAL: 'รอลูกค้าอนุมัติซ่อม',
+  PENDING_COMPLETION: 'รอตรวจรับปิดงาน',
   PENDING_RETURN: 'รอส่งเครื่องคืน',
   COMPLETED: 'ซ่อมสำเร็จ',
   CANCELLED: 'ยกเลิกงาน',
@@ -78,6 +82,7 @@ export const STATUS_TONE: Record<
   IN_PROGRESS: 'primary',
   WAITING_PARTS: 'warning',
   WAITING_APPROVAL: 'warning',
+  PENDING_COMPLETION: 'info',
   PENDING_RETURN: 'info',
   COMPLETED: 'success',
   CANCELLED: 'danger',
@@ -146,6 +151,13 @@ export interface JobPartUsage {
   qty: number
 }
 
+export interface JobQuoteItem {
+  description?: string
+  qty: number
+  unit?: string
+  unitPrice: number
+}
+
 export interface Job {
   id: string
   jobNo: string
@@ -170,13 +182,15 @@ export interface Job {
   diagnosis?: string
   resolution?: string
   result?: string
-  repairApprovedAt?: string
-  repair_approved_at?: string
+  repairApprovedAt?: string | null
+  repair_approved_at?: string | null
   repairApprovedBy?: string
   completionRequestedAt?: string | null
   completion_requested_at?: string | null
-  returnReason?: ReturnReason
-  return_reason?: ReturnReason
+  returnReason?: ReturnReason | null
+  return_reason?: ReturnReason | null
+  quotedTotal?: number | null
+  quoteItems?: JobQuoteItem[]
 }
 
 export interface RepairJob extends Job {
@@ -216,12 +230,13 @@ export function fmtBaht(value: number): string {
     style: 'currency',
     currency: 'THB',
     maximumFractionDigits: 2,
-  }).format(value || 0)
+  }).format(Number.isFinite(value) ? value : 0)
 }
 
-export function fmtDate(iso: string): string {
+export function fmtDate(iso?: string | null): string {
   if (!iso) return '-'
   const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '-'
   return d.toLocaleDateString('th-TH', {
     year: 'numeric',
     month: 'short',
@@ -229,9 +244,10 @@ export function fmtDate(iso: string): string {
   })
 }
 
-export function fmtDateTime(iso: string) {
+export function fmtDateTime(iso?: string | null): string {
   if (!iso) return '-'
   const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '-'
   return d.toLocaleString('th-TH', {
     year: 'numeric',
     month: 'short',
@@ -244,15 +260,25 @@ export function fmtDateTime(iso: string) {
 export function canEnterPendingReturn(
   job: Pick<
     Job,
-    'resolution' | 'result' | 'repairApprovedAt' | 'repair_approved_at' | 'notes'
+    | 'resolution'
+    | 'result'
+    | 'repairApprovedAt'
+    | 'repair_approved_at'
+    | 'returnReason'
+    | 'return_reason'
+    | 'notes'
   >,
 ): boolean {
   const repairDone = Boolean(
     (job.resolution && job.resolution.trim()) ||
-      (job.result && /สำเร็จ|เสร็จ|เรียบร้อย|ซ่อมแล้ว/i.test(job.result)),
+      (job.result && /สำเร็จ|เสร็จ|เรียบร้อย|ซ่อมแล้ว/i.test(job.result)) ||
+      job.returnReason === 'REPAIR_DONE' ||
+      job.return_reason === 'REPAIR_DONE',
   )
   const customerRejected = Boolean(
-    job.notes && /ไม่อนุมัติ|ไม่ซ่อม|ปฏิเสธ/i.test(job.notes),
+    job.returnReason === 'NOT_APPROVED' ||
+      job.return_reason === 'NOT_APPROVED' ||
+      (job.notes && /ไม่อนุมัติ|ไม่ซ่อม|ปฏิเสธ/i.test(job.notes)),
   )
   return repairDone || customerRejected
 }
@@ -282,6 +308,7 @@ export function allowedNextStatuses(currentStatus: JobStatus): JobStatus[] {
         'SCHEDULED',
         'WAITING_PARTS',
         'WAITING_APPROVAL',
+        'PENDING_COMPLETION',
         'PENDING_RETURN',
         'COMPLETED',
         'CANCELLED',
@@ -296,6 +323,8 @@ export function allowedNextStatuses(currentStatus: JobStatus): JobStatus[] {
       ]
     case 'WAITING_APPROVAL':
       return ['IN_PROGRESS', 'PENDING_RETURN', 'COMPLETED', 'CANCELLED']
+    case 'PENDING_COMPLETION':
+      return ['IN_PROGRESS', 'COMPLETED', 'CANCELLED']
     case 'PENDING_RETURN':
       return ['COMPLETED', 'CANCELLED']
     case 'COMPLETED':
