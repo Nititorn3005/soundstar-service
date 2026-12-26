@@ -27,7 +27,16 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { STATUS_LABEL, fmtDateTime, type RepairJob } from '@/lib/domain'
+import {
+  FIELD_VISIT_STATUS_LABEL,
+  FIELD_VISIT_STATUS_TONE,
+  STATUS_LABEL,
+  URGENCY_LABEL,
+  fmtDateTime,
+  getFieldVisitStatus,
+  type FieldVisitStatus,
+  type RepairJob,
+} from '@/lib/domain'
 import { useAppStore } from '@/lib/store'
 import { cn } from '@/lib/utils'
 
@@ -39,16 +48,32 @@ export const Route = createFileRoute('/_app/approvals')({
 })
 
 type MainTab = 'QUOTE' | 'COMPLETION'
-type QuoteFilterTab = 'ALL' | 'WAITING_APPROVAL' | 'WAITING_PARTS' | 'OVERDUE' | 'APPROVED'
+type QuoteFilterTab =
+  | 'ALL'
+  | 'WAITING_APPROVAL'
+  | 'OVERDUE_VISIT'
+  | 'LONG_WAIT'
+  | 'WAITING_PARTS'
+  | 'APPROVED'
 
 type JobApprovalFields = RepairJob & {
   status?: string
+  appointmentAt?: string | null
+  returnAppointmentAt?: string | null
+  return_appointment_at?: string | null
   repairApprovedAt?: string | null
   repair_approved_at?: string | null
   completionRequestedAt?: string | null
   completion_requested_at?: string | null
   returnReason?: string | null
   return_reason?: string | null
+  quotedTotal?: number | null
+  quoteItems?: Array<{ qty?: number; unitPrice?: number }>
+}
+
+interface EstimateBreakdown {
+  total: number
+  source: 'QUOTE' | 'PARTS_FALLBACK' | 'NONE'
 }
 
 const REJECT_REASONS = [
@@ -78,6 +103,11 @@ function fmtMoney(n: number): string {
   return n.toLocaleString('th-TH', { minimumFractionDigits: 0, maximumFractionDigits: 0 })
 }
 
+function isPendingReturn(status: unknown): boolean {
+  const s = String(status ?? '').trim().toUpperCase()
+  return s === 'PENDING_RETURN' || s === 'WAITING_RETURN' || s === 'RETURN_PENDING'
+}
+
 function isJobApprovedForRepair(job: RepairJob): boolean {
   const j = job as JobApprovalFields
   return Boolean(j.repairApprovedAt || j.repair_approved_at)
@@ -88,6 +118,31 @@ function isPendingCompletionApproval(job: RepairJob): boolean {
   const j = job as JobApprovalFields
   if (j.status === 'PENDING_COMPLETION') return true
   return Boolean(j.completionRequestedAt || j.completion_requested_at)
+}
+
+function getAppointmentAt(job: RepairJob): string | undefined {
+  const j = job as JobApprovalFields
+  const raw = j.appointmentAt ?? job.dueDate
+  return raw ? String(raw) : undefined
+}
+
+function getReturnAppointmentAt(job: RepairJob): string | undefined {
+  const j = job as JobApprovalFields
+  const raw = j.returnAppointmentAt ?? j.return_appointment_at
+  return raw ? String(raw) : undefined
+}
+
+function fieldVisitBadgeClass(status: FieldVisitStatus): string {
+  switch (FIELD_VISIT_STATUS_TONE[status]) {
+    case 'danger':
+      return 'border-rose-300 bg-rose-100 text-rose-900'
+    case 'info':
+      return 'border-sky-300 bg-sky-100 text-sky-900'
+    case 'success':
+      return 'border-emerald-300 bg-emerald-100 text-emerald-900'
+    default:
+      return 'border-slate-300 bg-slate-100 text-slate-700'
+  }
 }
 
 function ApprovalsPage() {
@@ -113,11 +168,39 @@ function ApprovalsPage() {
   const [revisionReason, setRevisionReason] = React.useState('')
   const [revisionSubmitting, setRevisionSubmitting] = React.useState(false)
 
+  const getEstimateBreakdown = React.useCallback(
+    (job: RepairJob): EstimateBreakdown => {
+      const raw = job as JobApprovalFields
+      if (typeof raw.quotedTotal === 'number' && raw.quotedTotal > 0) {
+        return { total: raw.quotedTotal, source: 'QUOTE' }
+      }
+      if (Array.isArray(raw.quoteItems) && raw.quoteItems.length > 0) {
+        const quoteSum = raw.quoteItems.reduce(
+          (sum, row) => sum + (Number(row.qty) || 0) * (Number(row.unitPrice) || 0),
+          0,
+        )
+        if (quoteSum > 0) return { total: quoteSum, source: 'QUOTE' }
+      }
+      const partsSum = (job.parts ?? []).reduce((sum, p) => {
+        const inv = inventory.find((x) => x.id === p.partId)
+        const price = Number(
+          (inv as { price?: number; sellPrice?: number; cost?: number } | undefined)?.price ??
+            (inv as { price?: number; sellPrice?: number; cost?: number } | undefined)?.sellPrice ??
+            (inv as { price?: number; sellPrice?: number; cost?: number } | undefined)?.cost ??
+            0,
+        )
+        return sum + (price > 0 ? price : 0) * p.qty
+      }, 0)
+      return { total: partsSum, source: partsSum > 0 ? 'PARTS_FALLBACK' : 'NONE' }
+    },
+    [inventory],
+  )
+
   const quoteJobs = React.useMemo(() => {
     return jobs.filter((j) => {
       if (j.status === 'COMPLETED' || j.status === 'CANCELLED') return false
       if (j.status === 'WAITING_APPROVAL' || j.status === 'WAITING_PARTS') return true
-      if (quoteTab === 'APPROVED' && isJobApprovedForRepair(j) && j.status !== 'PENDING_RETURN') {
+      if (quoteTab === 'APPROVED' && isJobApprovedForRepair(j) && !isPendingReturn(j.status)) {
         return true
       }
       return false
@@ -128,75 +211,79 @@ function ApprovalsPage() {
     return jobs.filter((j) => isPendingCompletionApproval(j))
   }, [jobs])
 
-  const getEstimatedTotal = React.useCallback(
-    (job: RepairJob) => {
-      return (job.parts ?? []).reduce((sum, p) => {
-        const inv = inventory.find((x) => x.id === p.partId)
-        const price = Number(
-          (inv as { price?: number; sellPrice?: number; cost?: number } | undefined)?.price ??
-            (inv as { price?: number; sellPrice?: number; cost?: number } | undefined)?.sellPrice ??
-            (inv as { price?: number; sellPrice?: number; cost?: number } | undefined)?.cost ??
-            0,
-        )
-        return sum + price * p.qty
-      }, 0)
-    },
-    [inventory],
-  )
-
   const kpi = React.useMemo(() => {
     const waitingApproval = jobs.filter((j) => j.status === 'WAITING_APPROVAL')
     const waitingParts = jobs.filter((j) => j.status === 'WAITING_PARTS')
-    const overdue = waitingApproval.filter((j) => getWaitingDays(j.receivedAt) >= 3)
+    const overdueVisit = waitingApproval.filter(
+      (j) => getFieldVisitStatus(getAppointmentAt(j), j.status) === 'OVERDUE',
+    )
+    const longWait = waitingApproval.filter((j) => getWaitingDays(j.receivedAt) >= 3)
     const approved = jobs.filter(
       (j) =>
         isJobApprovedForRepair(j) &&
         j.status !== 'COMPLETED' &&
         j.status !== 'CANCELLED' &&
-        j.status !== 'PENDING_RETURN',
+        !isPendingReturn(j.status),
     )
-    const totalValue = waitingApproval.reduce((s, j) => s + getEstimatedTotal(j), 0)
+    const totalValue = waitingApproval.reduce((s, j) => s + getEstimateBreakdown(j).total, 0)
 
     return {
       waitingCount: waitingApproval.length,
       waitingPartsCount: waitingParts.length,
-      overdueCount: overdue.length,
+      overdueVisitCount: overdueVisit.length,
+      longWaitCount: longWait.length,
       approvedCount: approved.length,
       completionCount: completionJobs.length,
       totalValue,
     }
-  }, [jobs, completionJobs.length, getEstimatedTotal])
+  }, [jobs, completionJobs.length, getEstimateBreakdown])
 
   const filteredQuoteJobs = React.useMemo(() => {
     const q = search.trim().toLowerCase()
-    return quoteJobs.filter((j) => {
-      if (quoteTab === 'WAITING_APPROVAL' && j.status !== 'WAITING_APPROVAL') return false
-      if (quoteTab === 'WAITING_PARTS' && j.status !== 'WAITING_PARTS') return false
-      if (quoteTab === 'OVERDUE' && !(j.status === 'WAITING_APPROVAL' && getWaitingDays(j.receivedAt) >= 3)) {
-        return false
-      }
-      if (quoteTab === 'APPROVED' && !isJobApprovedForRepair(j)) return false
+    return quoteJobs
+      .filter((j) => {
+        if (quoteTab === 'WAITING_APPROVAL' && j.status !== 'WAITING_APPROVAL') return false
+        if (quoteTab === 'WAITING_PARTS' && j.status !== 'WAITING_PARTS') return false
+        if (
+          quoteTab === 'OVERDUE_VISIT' &&
+          !(
+            j.status === 'WAITING_APPROVAL' &&
+            getFieldVisitStatus(getAppointmentAt(j), j.status) === 'OVERDUE'
+          )
+        ) {
+          return false
+        }
+        if (
+          quoteTab === 'LONG_WAIT' &&
+          !(j.status === 'WAITING_APPROVAL' && getWaitingDays(j.receivedAt) >= 3)
+        ) {
+          return false
+        }
+        if (quoteTab === 'APPROVED' && !isJobApprovedForRepair(j)) return false
 
-      if (!q) return true
-      const hay = [j.jobNo, j.customerName, j.phone, j.brand, j.model, j.symptom]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-      return hay.includes(q)
-    })
+        if (!q) return true
+        const hay = [j.jobNo, j.customerName, j.phone, j.brand, j.model, j.symptom]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+        return hay.includes(q)
+      })
+      .sort((a, b) => getWaitingDays(b.receivedAt) - getWaitingDays(a.receivedAt))
   }, [quoteJobs, quoteTab, search])
 
   const filteredCompletionJobs = React.useMemo(() => {
     const q = search.trim().toLowerCase()
-    return completionJobs.filter((j) => {
-      if (!q) return true
-      const tech = j.technicianId ? profileName(j.technicianId) : ''
-      const hay = [j.jobNo, j.customerName, j.phone, j.brand, j.model, j.symptom, tech]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-      return hay.includes(q)
-    })
+    return completionJobs
+      .filter((j) => {
+        if (!q) return true
+        const tech = j.technicianId ? profileName(j.technicianId) : ''
+        const hay = [j.jobNo, j.customerName, j.phone, j.brand, j.model, j.symptom, tech]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+        return hay.includes(q)
+      })
+      .sort((a, b) => getWaitingDays(b.receivedAt) - getWaitingDays(a.receivedAt))
   }, [completionJobs, search, profileName])
 
   const handleCopyLine = async (job: RepairJob) => {
@@ -209,17 +296,21 @@ function ApprovalsPage() {
           })
         : ['• รอระบุรายการอะไหล่/ค่าบริการเพิ่มเติม']
 
-    const est = getEstimatedTotal(job)
+    const est = getEstimateBreakdown(job)
+    const apptAt = getAppointmentAt(job)
+    const returnAt = getReturnAppointmentAt(job)
     const msg = [
       `📄 แจ้งเสนอเปลี่ยนอะไหล่ / ประเมินราคาซ่อม · Hatyai Soundstar`,
       `เลขที่ใบงาน: ${job.jobNo}`,
       `ลูกค้า: ${job.customerName}`,
       `เครื่อง: ${job.brand || ''} ${job.model || ''}`.trim(),
       `อาการ: ${job.symptom}`,
+      ...(apptAt ? [`นัดเข้าหน้างาน: ${fmtDateTime(apptAt)}`] : []),
+      ...(returnAt ? [`นัดส่งเครื่องคืน: ${fmtDateTime(returnAt)}`] : []),
       ``,
       `รายการอะไหล่ที่เสนอเปลี่ยน:`,
       ...partsText,
-      ...(est > 0 ? [`💰 ยอดประเมินอะไหล่รวม: ${fmtMoney(est)} บาท (ยังไม่รวมค่าบริการหากมี)`] : []),
+      ...(est.total > 0 ? [`💰 ยอดประเมินรวม: ${fmtMoney(est.total)} บาท`] : []),
       ``,
       `รบกวนลูกค้ายืนยันการอนุมัติซ่อม เพื่อดำเนินการเบิกอะไหล่และเข้าซ่อมครับ`,
     ].join('\n')
@@ -268,6 +359,10 @@ function ApprovalsPage() {
     }
     setUpdatingId(job.id)
     try {
+      await updateJob(job.id, {
+        completionRequestedAt: null,
+        completion_requested_at: null,
+      } as JobApprovalFields)
       const res = await changeStatus(
         job.id,
         'COMPLETED',
@@ -372,7 +467,10 @@ function ApprovalsPage() {
       <div className="flex flex-wrap gap-2 border-b border-border pb-2">
         <button
           type="button"
-          onClick={() => setMainTab('QUOTE')}
+          onClick={() => {
+            setMainTab('QUOTE')
+            setQuoteTab('ALL')
+          }}
           className={cn(
             'inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-colors',
             mainTab === 'QUOTE'
@@ -417,20 +515,20 @@ function ApprovalsPage() {
           </div>
           <p className="mt-1.5 text-2xl font-bold">{kpi.waitingCount} ใบงาน</p>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
-            รออะไหล่ {kpi.waitingPartsCount} ใบงาน
+            รออะไหล่ {kpi.waitingPartsCount} ใบงาน (แยกคิว)
           </p>
         </div>
 
         <div className="rounded-2xl border border-amber-300/80 bg-amber-50/70 p-4 shadow-xs dark:border-amber-800 dark:bg-amber-950/30">
           <div className="flex items-center justify-between text-xs text-amber-900 dark:text-amber-200">
-            <span>รอเกิน 3 วัน (ตามด่วน)</span>
+            <span>รอเกิน 3 วัน / เลยกำหนดนัด</span>
             <AlertTriangle className="size-4 text-amber-600" />
           </div>
           <p className="mt-1.5 text-2xl font-bold text-amber-900 dark:text-amber-100">
-            {kpi.overdueCount} ใบงาน
+            {kpi.longWaitCount} ใบงาน
           </p>
           <p className="mt-0.5 text-[11px] text-amber-800/80 dark:text-amber-200/80">
-            รอลูกค้าตอบกลับ
+            เลยกำหนดนัดเข้าหน้างาน {kpi.overdueVisitCount} ใบงาน
           </p>
         </div>
 
@@ -471,7 +569,8 @@ function ApprovalsPage() {
                 [
                   ['ALL', `ทั้งหมด (${quoteJobs.length})`],
                   ['WAITING_APPROVAL', `รออนุมัติ (${kpi.waitingCount})`],
-                  ['OVERDUE', `รอเกิน 3 วัน (${kpi.overdueCount})`],
+                  ['OVERDUE_VISIT', `เลยกำหนดนัด (${kpi.overdueVisitCount})`],
+                  ['LONG_WAIT', `รอเกิน 3 วัน (${kpi.longWaitCount})`],
                   ['WAITING_PARTS', `รออะไหล่ (${kpi.waitingPartsCount})`],
                   ['APPROVED', `อนุมัติแล้ว (${kpi.approvedCount})`],
                 ] as Array<[QuoteFilterTab, string]>
@@ -501,12 +600,13 @@ function ApprovalsPage() {
                 description="ยังไม่มีใบงานในหมวดหมู่นี้ หรือไม่ตรงกับคำค้นหา"
               />
             ) : (
-              <table className="w-full min-w-[820px] border-collapse text-left text-xs">
+              <table className="w-full min-w-[920px] border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-border text-muted-foreground">
                     <th className="py-2.5 pr-3 font-semibold">เลขที่ใบงาน</th>
                     <th className="px-3 py-2.5 font-semibold">ลูกค้า / เบอร์โทร</th>
                     <th className="px-3 py-2.5 font-semibold">รายการอะไหล่ที่เสนอเปลี่ยน</th>
+                    <th className="px-3 py-2.5 font-semibold">นัดหมาย</th>
                     <th className="px-3 py-2.5 text-right font-semibold">ยอดประเมิน</th>
                     <th className="px-3 py-2.5 font-semibold">สถานะ / ระยะเวลารอ</th>
                     <th className="py-2.5 pl-3 text-right font-semibold">จัดการด่วน</th>
@@ -515,7 +615,10 @@ function ApprovalsPage() {
                 <tbody className="divide-y divide-border">
                   {filteredQuoteJobs.map((job) => {
                     const days = getWaitingDays(job.receivedAt)
-                    const est = getEstimatedTotal(job)
+                    const est = getEstimateBreakdown(job)
+                    const apptAt = getAppointmentAt(job)
+                    const returnAt = getReturnAppointmentAt(job)
+                    const visitStatus = getFieldVisitStatus(apptAt, job.status)
                     const isOverdueJob = job.status === 'WAITING_APPROVAL' && days >= 3
                     const parts = job.parts ?? []
 
@@ -529,9 +632,14 @@ function ApprovalsPage() {
                           >
                             <JobNo>{job.jobNo}</JobNo>
                           </Link>
-                          <p className="mt-0.5 text-[11px] font-medium">
-                            {job.brand} {job.model && job.model !== '-' ? job.model : ''}
-                          </p>
+                          <div className="mt-0.5 flex items-center gap-1.5">
+                            <span className="text-[11px] font-medium">
+                              {job.brand} {job.model && job.model !== '-' ? job.model : ''}
+                            </span>
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px]">
+                              {URGENCY_LABEL[job.urgency || 'MEDIUM']}
+                            </span>
+                          </div>
                           <p className="text-[10px] text-muted-foreground">{fmtDateTime(job.receivedAt)}</p>
                         </td>
 
@@ -577,8 +685,36 @@ function ApprovalsPage() {
                           )}
                         </td>
 
-                        <td className="px-3 py-3 text-right font-semibold">
-                          {est > 0 ? `฿${fmtMoney(est)}` : '—'}
+                        <td className="px-3 py-3 text-[11px]">
+                          <span
+                            className={cn(
+                              'inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                              fieldVisitBadgeClass(visitStatus),
+                            )}
+                          >
+                            {FIELD_VISIT_STATUS_LABEL[visitStatus]}
+                          </span>
+                          <p className="mt-1 text-foreground">
+                            หน้างาน: {apptAt ? fmtDateTime(apptAt) : 'ยังไม่ระบุ'}
+                          </p>
+                          {returnAt && (
+                            <p className="text-[10px] text-muted-foreground">
+                              คืนเครื่อง: {fmtDateTime(returnAt)}
+                            </p>
+                          )}
+                        </td>
+
+                        <td className="px-3 py-3 text-right">
+                          <p className="font-semibold">
+                            {est.total > 0 ? `฿${fmtMoney(est.total)}` : '—'}
+                          </p>
+                          <p className="text-[10px] text-muted-foreground">
+                            {est.source === 'QUOTE'
+                              ? 'ใบเสนอราคา'
+                              : est.source === 'PARTS_FALLBACK'
+                                ? 'สต๊อกอะไหล่'
+                                : 'ยังไม่ระบุราคา'}
+                          </p>
                         </td>
 
                         <td className="px-3 py-3">
