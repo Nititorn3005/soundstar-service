@@ -41,6 +41,8 @@ import {
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import {
+  FIELD_VISIT_STATUS_LABEL,
+  FIELD_VISIT_STATUS_TONE,
   RETURN_REASON_LABEL,
   STATUS_LABEL,
   URGENCY_LABEL,
@@ -48,7 +50,9 @@ import {
   canEnterPendingReturn,
   canRevertFromPendingReturn,
   fmtDateTime,
+  getFieldVisitStatus,
   isOverdue,
+  type FieldVisitStatus,
   type JobStatus as DomainJobStatus,
   type RepairJob,
   type ReturnReason,
@@ -128,6 +132,37 @@ function isPendingReturn(status: unknown): boolean {
 function getStatusLabel(status: unknown): string {
   if (isPendingReturn(status)) return 'รอส่งเครื่องคืน'
   return STATUS_LABEL[status as DomainJobStatus] || String(status)
+}
+
+function getReturnAppointmentAt(job: RepairJob): string | undefined {
+  const j = job as RepairJob & {
+    returnAppointmentAt?: string | null
+    return_appointment_at?: string | null
+  }
+  const raw = j.returnAppointmentAt ?? j.return_appointment_at
+  return raw ? String(raw) : undefined
+}
+
+function getReturnAppointmentNote(job: RepairJob): string | undefined {
+  const j = job as RepairJob & {
+    returnAppointmentNote?: string | null
+    return_appointment_note?: string | null
+  }
+  const raw = j.returnAppointmentNote ?? j.return_appointment_note
+  return raw ? String(raw) : undefined
+}
+
+function fieldVisitBadgeClass(status: FieldVisitStatus): string {
+  switch (FIELD_VISIT_STATUS_TONE[status]) {
+    case 'danger':
+      return 'border-rose-300 bg-rose-100 text-rose-900'
+    case 'info':
+      return 'border-sky-300 bg-sky-100 text-sky-900'
+    case 'success':
+      return 'border-emerald-300 bg-emerald-100 text-emerald-900'
+    default:
+      return 'border-slate-300 bg-slate-100 text-slate-700'
+  }
 }
 
 function hasPendingCompletionRequest(job: RepairJob): boolean {
@@ -350,7 +385,7 @@ function getElapsedRepairInfo(job: RepairJob): {
   }
 }
 
-function toLocalDateTimeInput(iso?: string): string {
+function toLocalDateTimeInput(iso?: string | null): string {
   if (!iso) return ''
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
@@ -616,9 +651,13 @@ function JobView({ job }: { job: RepairJob }) {
   const elapsedInfo = getElapsedRepairInfo(job)
   const warrantyMatches = React.useMemo(() => findWarrantyMatches(job, jobs), [job, jobs])
   const repairApprovedAt = React.useMemo(() => getRepairApprovedAt(job), [job])
+  const apptAt = (job as RepairJob & { appointmentAt?: string | null }).appointmentAt ?? undefined
+  const returnApptAt = getReturnAppointmentAt(job)
+  const returnApptNote = getReturnAppointmentNote(job)
+  const fieldVisitStatus = getFieldVisitStatus(apptAt, job.status)
   const isUnscheduledAssign =
     (job.status === 'WAITING_ASSIGN' || job.status === 'ASSIGNED') &&
-    !(job as RepairJob & { appointmentAt?: string }).appointmentAt
+    fieldVisitStatus === 'UNSCHEDULED'
 
   const previousStatus = React.useMemo<JobStatus | null>(() => {
     if (!Array.isArray(job.history) || job.history.length === 0) return null
@@ -909,8 +948,8 @@ function JobView({ job }: { job: RepairJob }) {
         ? window.location.origin
         : 'https://soundstar-service-01.netlify.app'
     const jobUrl = `${origin}/jobs/${job.id}`
-    const appt = (job as RepairJob & { appointmentAt?: string }).appointmentAt
-    const apptText = appt ? fmtDateTime(appt) : 'ยังไม่ระบุนัด'
+    const apptText = apptAt ? fmtDateTime(apptAt) : 'ยังไม่ระบุนัด'
+    const returnText = returnApptAt ? fmtDateTime(returnApptAt) : null
 
     const itemsLines = jobItems.flatMap((it, idx) => {
       const bm = formatBrandModel(it)
@@ -937,7 +976,8 @@ function JobView({ job }: { job: RepairJob }) {
       `┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈`,
       `เลขที่ใบงาน: ${job.jobNo} (${getStatusLabel(job.status)} · ${elapsedInfo.label})`,
       ...warrantyAlertLine,
-      `ความเร่งด่วน: ${URGENCY_LABEL[job.urgency || 'MEDIUM']} | นัดหมาย: ${apptText}`,
+      `ความเร่งด่วน: ${URGENCY_LABEL[job.urgency || 'MEDIUM']} | นัดเข้าหน้างาน: ${apptText} (${FIELD_VISIT_STATUS_LABEL[fieldVisitStatus]})`,
+      ...(returnText ? [`📦 นัดส่งเครื่องคืน: ${returnText}${returnApptNote ? ` (${returnApptNote})` : ''}`] : []),
       `┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈`,
       `👤 ลูกค้า: ${job.customerName}${(job as RepairJob & { contactName?: string }).contactName ? ` (ติดต่อ: ${(job as RepairJob & { contactName?: string }).contactName})` : ''}`,
       `📞 โทร: ${job.phone}`,
@@ -980,7 +1020,6 @@ function JobView({ job }: { job: RepairJob }) {
     }
   }
 
-  const apptAt = (job as RepairJob & { appointmentAt?: string }).appointmentAt
   const contactName = (job as RepairJob & { contactName?: string }).contactName
   const addressText = (job as RepairJob & { address?: string }).address || ''
   const receivedBy = (job as RepairJob & { receivedBy?: string }).receivedBy || ''
@@ -1235,7 +1274,7 @@ function JobView({ job }: { job: RepairJob }) {
                               </span>
                               <span className="shrink-0 text-[11px] text-primary">
                                 {s === 'PENDING_RETURN'
-                                  ? 'เลือกเหตุผล...'
+                                  ? 'ระบุนัดคืน (ถ้ามี)...'
                                   : s === 'COMPLETED'
                                     ? role === 'TECH' && !inPendingReturn
                                       ? 'ส่งตรวจรับ...'
@@ -1431,7 +1470,7 @@ function JobView({ job }: { job: RepairJob }) {
                 ) : undefined
               }
             >
-              <dl className="grid gap-x-4 gap-y-1.5 text-xs sm:grid-cols-2">
+              <dl className="grid gap-x-4 gap-y-2 text-xs sm:grid-cols-2">
                 <Item
                   label="เบอร์โทรศัพท์"
                   value={
@@ -1443,7 +1482,19 @@ function JobView({ job }: { job: RepairJob }) {
                 <Item label="ผู้ติดต่อ" value={contactName} />
                 <Item label="ที่อยู่ / สถานที่ติดตั้ง" value={addressText} wide />
                 <Item
-                  label="วันที่นัดหมาย"
+                  label={
+                    <span className="inline-flex flex-wrap items-center gap-1.5">
+                      <span>วันนัดเข้าหน้างาน</span>
+                      <span
+                        className={cn(
+                          'rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                          fieldVisitBadgeClass(fieldVisitStatus),
+                        )}
+                      >
+                        {FIELD_VISIT_STATUS_LABEL[fieldVisitStatus]}
+                      </span>
+                    </span>
+                  }
                   value={
                     apptAt ? (
                       <span className={cn(isOverdue(apptAt, job.status) && 'font-semibold text-destructive')}>
@@ -1454,7 +1505,23 @@ function JobView({ job }: { job: RepairJob }) {
                       <span className="whitespace-nowrap font-semibold text-rose-600">ยังไม่ระบุ</span>
                     ) : undefined
                   }
-                  wide
+                />
+                <Item
+                  label="วันนัดส่งเครื่องคืน"
+                  value={
+                    returnApptAt ? (
+                      <div>
+                        <p className="font-medium text-foreground">{fmtDateTime(returnApptAt)}</p>
+                        {returnApptNote && (
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">{returnApptNote}</p>
+                        )}
+                      </div>
+                    ) : returnApptNote ? (
+                      <span className="text-muted-foreground">{returnApptNote}</span>
+                    ) : (
+                      <span className="text-muted-foreground">ยังไม่ระบุ</span>
+                    )
+                  }
                 />
                 <Item label="หมายเหตุ" value={noteText} wide />
               </dl>
@@ -1845,8 +1912,13 @@ function JobView({ job }: { job: RepairJob }) {
               <strong>ความเร่งด่วน:</strong> {URGENCY_LABEL[job.urgency || 'MEDIUM']}
             </p>
             <p>
-              <strong>นัดหมาย:</strong> {apptAt ? fmtDateTime(apptAt) : '-'}
+              <strong>นัดเข้าหน้างาน:</strong> {apptAt ? fmtDateTime(apptAt) : '-'}
             </p>
+            {returnApptAt && (
+              <p>
+                <strong>นัดส่งเครื่องคืน:</strong> {fmtDateTime(returnApptAt)}
+              </p>
+            )}
           </div>
         </div>
 
@@ -1953,12 +2025,16 @@ function PendingReturnDialog({
 }) {
   const { changeStatus, updateJob } = useAppStore()
   const [reason, setReason] = React.useState<ReturnReason>(() => detectReturnReason(job))
+  const [returnAt, setReturnAt] = React.useState('')
+  const [returnNote, setReturnNote] = React.useState('')
   const [note, setNote] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
 
   React.useEffect(() => {
     if (open) {
       setReason(detectReturnReason(job))
+      setReturnAt(toLocalDateTimeInput(getReturnAppointmentAt(job)))
+      setReturnNote(getReturnAppointmentNote(job) ?? '')
       setNote('')
       setSubmitting(false)
     }
@@ -1971,7 +2047,9 @@ function PendingReturnDialog({
           <DialogTitle>
             เปลี่ยนเป็น “รอส่งเครื่องคืน” · <JobNo>{job.jobNo}</JobNo>
           </DialogTitle>
-          <DialogDescription>เลือกเหตุผลการรอคืน (2 ป้ายย่อย) โดยไม่ต้องระบุจุดวางเครื่อง</DialogDescription>
+          <DialogDescription>
+            เลือกเหตุผลการรอคืน และระบุวันนัดส่งเครื่องคืนแบบไม่บังคับ (ไม่กระทบวันนัดเข้าหน้างาน)
+          </DialogDescription>
         </DialogHeader>
         <form
           className="grid gap-4"
@@ -1980,9 +2058,18 @@ function PendingReturnDialog({
             if (submitting) return
             setSubmitting(true)
             try {
+              const normalizedReturnAt = returnAt.trim()
+                ? new Date(returnAt.trim()).toISOString()
+                : null
+              const normalizedReturnNote = returnNote.trim() || null
+
               await updateJob(job.id, {
                 returnReason: reason,
                 return_reason: reason,
+                returnAppointmentAt: normalizedReturnAt,
+                return_appointment_at: normalizedReturnAt,
+                returnAppointmentNote: normalizedReturnNote,
+                return_appointment_note: normalizedReturnNote,
               } as Record<string, unknown>)
               const historyNote = `${RETURN_REASON_LABEL[reason]}${note.trim() ? ` · ${note.trim()}` : ''}`
               const res = await changeStatus(job.id, 'PENDING_RETURN' as DomainJobStatus, historyNote)
@@ -2026,7 +2113,40 @@ function PendingReturnDialog({
             </button>
           </div>
 
-          <Field label="หมายเหตุเพิ่มเติม (ถ้ามี)" htmlFor="pending-return-note">
+          <Field label="วันนัดส่งเครื่องคืน (ไม่บังคับ)" htmlFor="pending-return-at">
+            <div className="flex items-center gap-2">
+              <Input
+                id="pending-return-at"
+                type="datetime-local"
+                value={returnAt}
+                onChange={(e) => setReturnAt(e.target.value)}
+                disabled={submitting}
+              />
+              {returnAt && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setReturnAt('')}
+                  disabled={submitting}
+                >
+                  ล้าง
+                </Button>
+              )}
+            </div>
+          </Field>
+
+          <Field label="หมายเหตุส่งคืน / สถานที่ส่งคืน (ไม่บังคับ)" htmlFor="pending-return-place-note">
+            <Input
+              id="pending-return-place-note"
+              value={returnNote}
+              onChange={(e) => setReturnNote(e.target.value)}
+              placeholder="เช่น ส่งที่บ้านลูกค้าช่วงเช้า, ฝากนิติ"
+              disabled={submitting}
+            />
+          </Field>
+
+          <Field label="หมายเหตุประวัติสถานะ (ถ้ามี)" htmlFor="pending-return-note">
             <Textarea
               id="pending-return-note"
               rows={2}
@@ -2416,9 +2536,17 @@ function EditCustomerDialog({ job, open, onOpenChange }: { job: RepairJob; open:
   const [saving, setSaving] = React.useState(false)
   const parsed = React.useMemo(() => parseThaiAddress((job as RepairJob & { address?: string }).address), [job])
   const [addressDetail, setAddressDetail] = React.useState(parsed.addressDetail)
+  const [appointmentInput, setAppointmentInput] = React.useState('')
+  const [returnAppointmentInput, setReturnAppointmentInput] = React.useState('')
+  const [returnNoteInput, setReturnNoteInput] = React.useState('')
 
   React.useEffect(() => {
-    if (open) setAddressDetail(parseThaiAddress((job as RepairJob & { address?: string }).address).addressDetail)
+    if (open) {
+      setAddressDetail(parseThaiAddress((job as RepairJob & { address?: string }).address).addressDetail)
+      setAppointmentInput(toLocalDateTimeInput((job as RepairJob & { appointmentAt?: string | null }).appointmentAt))
+      setReturnAppointmentInput(toLocalDateTimeInput(getReturnAppointmentAt(job)))
+      setReturnNoteInput(getReturnAppointmentNote(job) ?? '')
+    }
   }, [open, job])
 
   return (
@@ -2436,12 +2564,23 @@ function EditCustomerDialog({ job, open, onOpenChange }: { job: RepairJob; open:
             setSaving(true)
             try {
               const f = new FormData(e.currentTarget)
-              const rawAppt = String(f.get('appointmentAt') || '').trim()
+              const normalizedAppt = appointmentInput.trim()
+                ? new Date(appointmentInput.trim()).toISOString()
+                : null
+              const normalizedReturnAppt = returnAppointmentInput.trim()
+                ? new Date(returnAppointmentInput.trim()).toISOString()
+                : null
+              const normalizedReturnNote = returnNoteInput.trim() || null
+
               const res = await updateJob(job.id, {
                 customerName: String(f.get('customerName')),
                 phone: String(f.get('phone')),
                 address: addressDetail.trim(),
-                appointmentAt: rawAppt ? new Date(rawAppt).toISOString() : undefined,
+                appointmentAt: normalizedAppt,
+                returnAppointmentAt: normalizedReturnAppt,
+                return_appointment_at: normalizedReturnAppt,
+                returnAppointmentNote: normalizedReturnNote,
+                return_appointment_note: normalizedReturnNote,
               } as Record<string, unknown>)
               if (!res.ok) return toast.error(res.error)
               toast.success('บันทึกการแก้ไขแล้ว')
@@ -2460,12 +2599,44 @@ function EditCustomerDialog({ job, open, onOpenChange }: { job: RepairJob; open:
           <Field label="ที่อยู่" htmlFor="edit-addressDetail">
             <Input id="edit-addressDetail" value={addressDetail} onChange={(e) => setAddressDetail(e.target.value)} />
           </Field>
-          <Field label="วันที่นัดหมาย" htmlFor="appointmentAt">
+          <Field label="วันนัดเข้าหน้างาน" htmlFor="appointmentAt">
+            <div className="flex items-center gap-2">
+              <Input
+                id="appointmentAt"
+                name="appointmentAt"
+                type="datetime-local"
+                value={appointmentInput}
+                onChange={(e) => setAppointmentInput(e.target.value)}
+              />
+              {appointmentInput && (
+                <Button type="button" variant="outline" size="sm" onClick={() => setAppointmentInput('')}>
+                  ล้าง
+                </Button>
+              )}
+            </div>
+          </Field>
+          <Field label="วันนัดส่งเครื่องคืน" htmlFor="returnAppointmentAt">
+            <div className="flex items-center gap-2">
+              <Input
+                id="returnAppointmentAt"
+                name="returnAppointmentAt"
+                type="datetime-local"
+                value={returnAppointmentInput}
+                onChange={(e) => setReturnAppointmentInput(e.target.value)}
+              />
+              {returnAppointmentInput && (
+                <Button type="button" variant="outline" size="sm" onClick={() => setReturnAppointmentInput('')}>
+                  ล้าง
+                </Button>
+              )}
+            </div>
+          </Field>
+          <Field label="หมายเหตุส่งคืน / สถานที่ส่งคืน" htmlFor="edit-returnNote">
             <Input
-              id="appointmentAt"
-              name="appointmentAt"
-              type="datetime-local"
-              defaultValue={toLocalDateTimeInput((job as RepairJob & { appointmentAt?: string }).appointmentAt)}
+              id="edit-returnNote"
+              value={returnNoteInput}
+              onChange={(e) => setReturnNoteInput(e.target.value)}
+              placeholder="เช่น ส่งที่บ้านลูกค้าช่วงเช้า, ฝากนิติ"
             />
           </Field>
           <DialogFooter>
