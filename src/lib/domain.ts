@@ -83,6 +83,29 @@ export const STATUS_TONE: Record<
   CANCELLED: 'danger',
 }
 
+export type FieldVisitStatus =
+  | 'UNSCHEDULED'
+  | 'SCHEDULED'
+  | 'OVERDUE'
+  | 'PAST_WINDOW'
+
+export const FIELD_VISIT_STATUS_LABEL: Record<FieldVisitStatus, string> = {
+  UNSCHEDULED: 'รอลงนัด',
+  SCHEDULED: 'นัดแล้ว',
+  OVERDUE: 'เกินนัดเข้าหน้างาน',
+  PAST_WINDOW: 'พ้นช่วงเข้าหน้างาน',
+}
+
+export const FIELD_VISIT_STATUS_TONE: Record<
+  FieldVisitStatus,
+  'default' | 'primary' | 'success' | 'warning' | 'danger' | 'info'
+> = {
+  UNSCHEDULED: 'default',
+  SCHEDULED: 'info',
+  OVERDUE: 'danger',
+  PAST_WINDOW: 'success',
+}
+
 export type ReturnReason = 'REPAIR_DONE' | 'NOT_APPROVED'
 
 export const RETURN_REASON_LABEL: Record<ReturnReason, string> = {
@@ -135,6 +158,11 @@ export interface Job {
   status: JobStatus
   receivedAt: string
   dueDate?: string
+  appointmentAt?: string | null
+  returnAppointmentAt?: string | null
+  return_appointment_at?: string | null
+  returnAppointmentNote?: string | null
+  return_appointment_note?: string | null
   notes?: string
   urgency?: UrgencyLevel
   machineType?: string
@@ -213,7 +241,12 @@ export function fmtDateTime(iso: string) {
   })
 }
 
-export function canEnterPendingReturn(job: Pick<Job, 'resolution' | 'result' | 'repairApprovedAt' | 'repair_approved_at' | 'notes'>): boolean {
+export function canEnterPendingReturn(
+  job: Pick<
+    Job,
+    'resolution' | 'result' | 'repairApprovedAt' | 'repair_approved_at' | 'notes'
+  >,
+): boolean {
   const repairDone = Boolean(
     (job.resolution && job.resolution.trim()) ||
       (job.result && /สำเร็จ|เสร็จ|เรียบร้อย|ซ่อมแล้ว/i.test(job.result)),
@@ -237,7 +270,13 @@ export function allowedNextStatuses(currentStatus: JobStatus): JobStatus[] {
     case 'ASSIGNED':
       return ['SCHEDULED', 'IN_PROGRESS', 'WAITING_PARTS', 'CANCELLED']
     case 'SCHEDULED':
-      return ['IN_PROGRESS', 'WAITING_PARTS', 'WAITING_APPROVAL', 'PENDING_RETURN', 'CANCELLED']
+      return [
+        'IN_PROGRESS',
+        'WAITING_PARTS',
+        'WAITING_APPROVAL',
+        'PENDING_RETURN',
+        'CANCELLED',
+      ]
     case 'IN_PROGRESS':
       return [
         'SCHEDULED',
@@ -248,7 +287,13 @@ export function allowedNextStatuses(currentStatus: JobStatus): JobStatus[] {
         'CANCELLED',
       ]
     case 'WAITING_PARTS':
-      return ['SCHEDULED', 'IN_PROGRESS', 'WAITING_APPROVAL', 'PENDING_RETURN', 'CANCELLED']
+      return [
+        'SCHEDULED',
+        'IN_PROGRESS',
+        'WAITING_APPROVAL',
+        'PENDING_RETURN',
+        'CANCELLED',
+      ]
     case 'WAITING_APPROVAL':
       return ['IN_PROGRESS', 'PENDING_RETURN', 'COMPLETED', 'CANCELLED']
     case 'PENDING_RETURN':
@@ -261,12 +306,34 @@ export function allowedNextStatuses(currentStatus: JobStatus): JobStatus[] {
   }
 }
 
+const PAST_FIELD_VISIT_STATUSES = new Set<JobStatus>([
+  'PENDING_RETURN',
+  'COMPLETED',
+  'CANCELLED',
+])
+
+export function getFieldVisitStatus(
+  appointmentAt: string | null | undefined,
+  status?: JobStatus | string | null,
+  now = new Date(),
+): FieldVisitStatus {
+  if (status && PAST_FIELD_VISIT_STATUSES.has(status as JobStatus)) {
+    return 'PAST_WINDOW'
+  }
+  if (!appointmentAt) return 'UNSCHEDULED'
+  const apptTime = Date.parse(appointmentAt)
+  if (!Number.isNaN(apptTime) && apptTime < now.getTime()) {
+    return 'OVERDUE'
+  }
+  return 'SCHEDULED'
+}
+
 export function isOverdue(dueDate?: string, status?: JobStatus): boolean {
   if (!dueDate || !status) return false
-  if (status === 'COMPLETED' || status === 'CANCELLED' || status === 'PENDING_RETURN') return false
+  if (PAST_FIELD_VISIT_STATUSES.has(status)) return false
   const due = new Date(dueDate).getTime()
-  const now = new Date().getTime()
-  return due < now
+  if (Number.isNaN(due)) return false
+  return due < Date.now()
 }
 
 /**
