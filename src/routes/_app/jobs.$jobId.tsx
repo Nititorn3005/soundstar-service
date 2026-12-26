@@ -531,6 +531,7 @@ function JobView({ job }: { job: RepairJob }) {
   const [changingUrgency, setChangingUrgency] = React.useState(false)
   const [partOpen, setPartOpen] = React.useState(false)
   const [editCustomerOpen, setEditCustomerOpen] = React.useState(false)
+  const [editItemsOpen, setEditItemsOpen] = React.useState(false)
   const [callLogOpen, setCallLogOpen] = React.useState(false)
   const [quoteOpen, setQuoteOpen] = React.useState(false)
   const [copiedLine, setCopiedLine] = React.useState(false)
@@ -1533,7 +1534,22 @@ function JobView({ job }: { job: RepairJob }) {
               )}
             </Panel>
 
-            <Panel title={`รายการเครื่องซ่อม (${jobItems.length} เครื่อง)`}>
+            <Panel
+              title={`รายการเครื่องซ่อม (${jobItems.length} เครื่อง)`}
+              action={
+                canEditCustomer && !closed ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setEditItemsOpen(true)}
+                    className="no-print h-8 text-xs"
+                  >
+                    <Pencil className="mr-1 size-3.5" /> แก้ไขเครื่อง
+                  </Button>
+                ) : undefined
+              }
+            >
               <div className="grid gap-3">
                 {jobItems.map((it, idx) => (
                   <div key={it.id} className="rounded-xl border border-border/80 bg-muted/25 p-3">
@@ -1718,6 +1734,7 @@ function JobView({ job }: { job: RepairJob }) {
       />
       <CallLogDialog job={job} open={callLogOpen} onOpenChange={setCallLogOpen} />
       <EditCustomerDialog job={job} open={editCustomerOpen} onOpenChange={setEditCustomerOpen} />
+      <EditItemsDialog job={job} items={jobItems} open={editItemsOpen} onOpenChange={setEditItemsOpen} />
       <CompleteJobDialog
         job={job}
         open={completeDialogOpen}
@@ -2012,6 +2029,201 @@ function JobView({ job }: { job: RepairJob }) {
         </div>
       </div>
     </div>
+  )
+}
+
+function EditItemsDialog({
+  job,
+  items,
+  open,
+  onOpenChange,
+}: {
+  job: RepairJob
+  items: NormalizedJobItem[]
+  open: boolean
+  onOpenChange: (v: boolean) => void
+}) {
+  const { updateJob } = useAppStore()
+  const [draftItems, setDraftItems] = React.useState<NormalizedJobItem[]>([])
+  const [saving, setSaving] = React.useState(false)
+
+  React.useEffect(() => {
+    if (open) {
+      setDraftItems(items.map((it) => ({ ...it })))
+      setSaving(false)
+    }
+  }, [open, items])
+
+  const patchItem = (idx: number, patch: Partial<NormalizedJobItem>) => {
+    setDraftItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)))
+  }
+
+  const addItem = () => {
+    setDraftItems((prev) => [
+      ...prev,
+      {
+        id: `${job.id}-item-${Date.now()}`,
+        machineType: prev[0]?.machineType || 'เครื่องซักผ้า',
+        brand: '',
+        model: '',
+        serialNo: '',
+        symptom: '',
+        details: '',
+      },
+    ])
+  }
+
+  const removeItem = (idx: number) => {
+    setDraftItems((prev) => (prev.length <= 1 ? prev : prev.filter((_, i) => i !== idx)))
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => !saving && onOpenChange(v)}>
+      <DialogContent className="max-h-[88vh] max-w-2xl overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>
+            แก้ไขข้อมูลเครื่องซ่อม · <JobNo>{job.jobNo}</JobNo>
+          </DialogTitle>
+          <DialogDescription>
+            แก้ไขประเภทเครื่อง ยี่ห้อ รุ่น หมายเลขเครื่อง (S/N) อาการเสีย หรือเพิ่ม/ลบเครื่องในใบงาน
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="grid gap-3"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            if (saving) return
+            const cleaned = draftItems.map((it) => ({
+              ...it,
+              machineType: it.machineType.trim() || '—',
+              brand: it.brand.trim(),
+              model: it.model.trim(),
+              serialNo: it.serialNo?.trim() || undefined,
+              symptom: it.symptom.trim(),
+              details: it.details?.trim() || undefined,
+            }))
+            if (cleaned.some((it) => !it.symptom)) {
+              toast.error('กรุณาระบุอาการเสียให้ครบทุกเครื่อง')
+              return
+            }
+
+            setSaving(true)
+            try {
+              const first = cleaned[0]
+              const payload: Record<string, unknown> = {
+                items: cleaned,
+                ...(first
+                  ? {
+                      machineType: first.machineType,
+                      brand: first.brand,
+                      model: first.model,
+                      serialNo: first.serialNo ?? null,
+                      symptom: first.symptom,
+                    }
+                  : {}),
+              }
+              const res = await updateJob(job.id, payload as Partial<RepairJob>)
+              if (!res.ok) {
+                toast.error(res.error)
+                return
+              }
+              toast.success('บันทึกข้อมูลเครื่องซ่อมแล้ว')
+              onOpenChange(false)
+            } finally {
+              setSaving(false)
+            }
+          }}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-muted-foreground">
+              จำนวนเครื่อง: {draftItems.length} เครื่อง
+            </span>
+            <Button type="button" variant="outline" size="sm" onClick={addItem} disabled={saving}>
+              <Plus className="mr-1 size-3.5" /> เพิ่มเครื่อง
+            </Button>
+          </div>
+
+          {draftItems.map((it, idx) => (
+            <div key={it.id} className="grid gap-2.5 rounded-xl border border-border bg-muted/25 p-3 text-xs">
+              <div className="flex items-center justify-between">
+                <p className="font-bold text-primary">เครื่องที่ {idx + 1}</p>
+                {draftItems.length > 1 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => removeItem(idx)}
+                    disabled={saving}
+                    className="h-7 px-2 text-destructive hover:bg-destructive/10"
+                  >
+                    <Trash2 className="mr-1 size-3.5" /> ลบเครื่อง
+                  </Button>
+                )}
+              </div>
+
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Field label="ประเภทเครื่อง" htmlFor={`edit-item-type-${it.id}`} required>
+                  <Input
+                    id={`edit-item-type-${it.id}`}
+                    value={it.machineType}
+                    onChange={(e) => patchItem(idx, { machineType: e.target.value })}
+                    required
+                  />
+                </Field>
+                <Field label="หมายเลขเครื่อง (S/N)" htmlFor={`edit-item-sn-${it.id}`}>
+                  <Input
+                    id={`edit-item-sn-${it.id}`}
+                    value={it.serialNo ?? ''}
+                    onChange={(e) => patchItem(idx, { serialNo: e.target.value })}
+                  />
+                </Field>
+                <Field label="ยี่ห้อ" htmlFor={`edit-item-brand-${it.id}`}>
+                  <Input
+                    id={`edit-item-brand-${it.id}`}
+                    value={it.brand}
+                    onChange={(e) => patchItem(idx, { brand: e.target.value })}
+                  />
+                </Field>
+                <Field label="รุ่น" htmlFor={`edit-item-model-${it.id}`}>
+                  <Input
+                    id={`edit-item-model-${it.id}`}
+                    value={it.model}
+                    onChange={(e) => patchItem(idx, { model: e.target.value })}
+                  />
+                </Field>
+              </div>
+
+              <Field label="อาการเสีย" htmlFor={`edit-item-symptom-${it.id}`} required>
+                <Input
+                  id={`edit-item-symptom-${it.id}`}
+                  value={it.symptom}
+                  onChange={(e) => patchItem(idx, { symptom: e.target.value })}
+                  required
+                />
+              </Field>
+
+              <Field label="รายละเอียดเพิ่มเติม" htmlFor={`edit-item-details-${it.id}`}>
+                <Textarea
+                  id={`edit-item-details-${it.id}`}
+                  rows={2}
+                  value={it.details ?? ''}
+                  onChange={(e) => patchItem(idx, { details: e.target.value })}
+                />
+              </Field>
+            </div>
+          ))}
+
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
+              ยกเลิก
+            </Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? 'กำลังบันทึก...' : 'บันทึก'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 
