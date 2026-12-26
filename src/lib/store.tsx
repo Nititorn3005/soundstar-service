@@ -54,6 +54,13 @@ type RefreshOptions = {
 type JobCompletionPatch = Partial<RepairJob> & {
   completionRequestedAt?: string | null;
   completion_requested_at?: string | null;
+  items?: Array<Record<string, unknown>>;
+  itemResults?: Array<Record<string, unknown>>;
+  machineType?: string;
+  brand?: string;
+  model?: string;
+  symptom?: string;
+  serialNo?: string | null;
 };
 
 type AppStore = {
@@ -219,6 +226,28 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         normalizedPatch.completion_requested_at = patch.completionRequestedAt;
       } else if (patch.completion_requested_at !== undefined && patch.completionRequestedAt === undefined) {
         normalizedPatch.completionRequestedAt = patch.completion_requested_at;
+      }
+
+      const rawItems = Array.isArray(normalizedPatch.items)
+        ? (normalizedPatch.items as Array<Record<string, unknown>>)
+        : null;
+      if (rawItems && rawItems.length > 0) {
+        const first = rawItems[0];
+        if (normalizedPatch.machineType === undefined && first.machineType !== undefined) {
+          normalizedPatch.machineType = String(first.machineType);
+        }
+        if (normalizedPatch.brand === undefined && first.brand !== undefined) {
+          normalizedPatch.brand = String(first.brand);
+        }
+        if (normalizedPatch.model === undefined && first.model !== undefined) {
+          normalizedPatch.model = String(first.model);
+        }
+        if (normalizedPatch.symptom === undefined && first.symptom !== undefined) {
+          normalizedPatch.symptom = String(first.symptom);
+        }
+        if (normalizedPatch.serialNo === undefined && first.serialNo !== undefined) {
+          normalizedPatch.serialNo = first.serialNo ? String(first.serialNo) : null;
+        }
       }
 
       const nextJobs = jobs.map((j) =>
