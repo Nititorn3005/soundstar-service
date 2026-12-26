@@ -2,6 +2,7 @@ import * as React from 'react'
 import { Link, createFileRoute } from '@tanstack/react-router'
 import {
   ArrowLeft,
+  ArrowRight,
   Camera,
   Check,
   CheckCircle2,
@@ -23,6 +24,7 @@ import {
   Trash2,
   Undo2,
   Wrench,
+  X,
   XCircle,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -534,7 +536,7 @@ function JobView({ job }: { job: RepairJob }) {
   const [copiedLine, setCopiedLine] = React.useState(false)
   const [returningPartIdx, setReturningPartIdx] = React.useState<number | null>(null)
 
-  const [openMenu, setOpenMenu] = React.useState<'ACTION' | 'PRINT' | 'URGENCY' | null>(null)
+  const [openMenu, setOpenMenu] = React.useState<'STATUS' | 'ACTION' | 'PRINT' | 'URGENCY' | null>(null)
   const menuContainerRef = React.useRef<HTMLDivElement>(null)
   const repairNotesRef = React.useRef<HTMLDivElement>(null)
   const printSheetRef = React.useRef<HTMLDivElement | null>(null)
@@ -688,6 +690,39 @@ function JobView({ job }: { job: RepairJob }) {
     (inPendingReturn
       ? canRevertFromPendingReturn(role)
       : canRevertFromCompleted || (!closed && (canWork || role === 'FRONT')))
+
+  const primaryNextStatus = React.useMemo<JobStatus | null>(() => {
+    if (next.length === 0) return null
+    if (inPendingReturn) return 'COMPLETED'
+    if (job.status === 'WAITING_APPROVAL' && next.includes('IN_PROGRESS')) return 'IN_PROGRESS'
+    const nonCancel = next.filter((s) => s !== 'CANCELLED')
+    return nonCancel[0] ?? next[0]
+  }, [next, job.status, inPendingReturn])
+
+  const secondaryNextStatuses = React.useMemo<JobStatus[]>(() => {
+    if (!primaryNextStatus) return []
+    return next.filter((s) => s !== primaryNextStatus)
+  }, [next, primaryNextStatus])
+
+  const normalSecondaryStatuses = React.useMemo(
+    () => secondaryNextStatuses.filter((s) => s !== 'CANCELLED'),
+    [secondaryNextStatuses],
+  )
+  const riskySecondaryStatuses = React.useMemo(
+    () => secondaryNextStatuses.filter((s) => s === 'CANCELLED'),
+    [secondaryNextStatuses],
+  )
+
+  const primaryButtonLabel = React.useMemo(() => {
+    if (!primaryNextStatus) return ''
+    if (job.status === 'WAITING_APPROVAL' && primaryNextStatus === 'IN_PROGRESS') {
+      return 'ลูกค้าอนุมัติ → เริ่มซ่อม'
+    }
+    if (primaryNextStatus === 'COMPLETED' && role === 'TECH' && !inPendingReturn) {
+      return pendingCompletionApproval ? 'รอตรวจรับปิดงาน' : 'ส่งขออนุมัติปิดงาน'
+    }
+    return getStatusLabel(primaryNextStatus)
+  }, [job.status, primaryNextStatus, role, inPendingReturn, pendingCompletionApproval])
 
   const handleQuickUrgencyChange = async (targetUrgency: Urgency) => {
     setOpenMenu(null)
@@ -1162,37 +1197,117 @@ function JobView({ job }: { job: RepairJob }) {
           </div>
 
           <div className="no-print mt-4 flex flex-wrap items-center gap-2">
-            {next.length > 0 && (canWork || role === 'FRONT') ? (
-              <select
-                aria-label="เปลี่ยนสถานะใบงาน"
-                className="native-select h-10 w-auto max-w-full shrink-0 rounded-md border border-sidebar-border bg-background px-3 pr-8 text-sm font-semibold text-foreground sm:max-w-64"
-                value=""
-                disabled={Boolean(changingStatusTo) || isClosing || revertingStatus}
-                onChange={(e) => {
-                  const target = e.target.value as JobStatus
-                  if (!target) return
-                  void handleQuickStatusChange(target)
-                }}
-              >
-                <option value="">
-                  {changingStatusTo
-                    ? `กำลังเปลี่ยนเป็น ${getStatusLabel(changingStatusTo)}...`
-                    : `เปลี่ยนสถานะ (${getStatusLabel(job.status)})`}
-                </option>
-                {next.map((s) => (
-                  <option
-                    key={s}
-                    value={s}
-                    disabled={s === 'COMPLETED' && role === 'TECH' && !inPendingReturn && pendingCompletionApproval}
-                  >
-                    {s === 'COMPLETED' && role === 'TECH' && !inPendingReturn
-                      ? pendingCompletionApproval
-                        ? 'ส่งขออนุมัติปิดงาน (รอตรวจรับ)'
-                        : 'ส่งขออนุมัติปิดงาน'
-                      : getStatusLabel(s)}
-                  </option>
-                ))}
-              </select>
+            {primaryNextStatus && (canWork || role === 'FRONT') ? (
+              <div className="relative inline-flex items-center">
+                <Button
+                  type="button"
+                  disabled={
+                    Boolean(changingStatusTo) ||
+                    isClosing ||
+                    revertingStatus ||
+                    (primaryNextStatus === 'COMPLETED' &&
+                      role === 'TECH' &&
+                      !inPendingReturn &&
+                      pendingCompletionApproval)
+                  }
+                  onClick={() => void handleQuickStatusChange(primaryNextStatus)}
+                  className={cn(
+                    'bg-sidebar-primary text-sidebar-primary-foreground hover:bg-sidebar-primary/90',
+                    secondaryNextStatuses.length > 0 &&
+                      'rounded-r-none border-r border-sidebar-primary-foreground/25 pr-3',
+                  )}
+                >
+                  <span>{changingStatusTo === primaryNextStatus ? 'กำลังบันทึก...' : primaryButtonLabel}</span>
+                  <ArrowRight className="ml-1.5 size-4" />
+                </Button>
+
+                {secondaryNextStatuses.length > 0 && (
+                  <>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      aria-expanded={openMenu === 'STATUS'}
+                      aria-haspopup="menu"
+                      disabled={Boolean(changingStatusTo) || isClosing || revertingStatus}
+                      onClick={() => setOpenMenu((prev) => (prev === 'STATUS' ? null : 'STATUS'))}
+                      className="rounded-l-none px-2.5 text-xs font-semibold"
+                    >
+                      <span>สถานะอื่น</span>
+                      <ChevronDown
+                        className={cn('ml-1 size-4 transition-transform', openMenu === 'STATUS' && 'rotate-180')}
+                      />
+                    </Button>
+
+                    {openMenu === 'STATUS' && (
+                      <>
+                        <div className="fixed inset-0 z-40 bg-black/40 sm:hidden" onClick={() => setOpenMenu(null)} />
+                        <div
+                          role="menu"
+                          className={cn(
+                            'z-50 border border-border bg-popover p-2 text-popover-foreground shadow-xl',
+                            'fixed inset-x-0 bottom-0 rounded-t-2xl sm:static sm:inset-auto sm:mt-1.5 sm:w-72 sm:rounded-xl sm:p-1.5 sm:shadow-lg sm:absolute sm:left-0 sm:top-full',
+                          )}
+                        >
+                          <div className="mb-1 flex items-center justify-between px-2 py-1 sm:px-2.5">
+                            <p className="text-[11px] font-semibold text-muted-foreground">เปลี่ยนสถานะใบงาน</p>
+                            <button
+                              type="button"
+                              onClick={() => setOpenMenu(null)}
+                              className="rounded-md p-1 text-muted-foreground hover:bg-muted sm:hidden"
+                              aria-label="ปิดเมนูสถานะ"
+                            >
+                              <X className="size-4" />
+                            </button>
+                          </div>
+
+                          {normalSecondaryStatuses.map((s) => (
+                            <button
+                              key={s}
+                              type="button"
+                              role="menuitem"
+                              onClick={() => void handleQuickStatusChange(s)}
+                              className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left text-xs font-medium transition-colors hover:bg-muted sm:py-2"
+                            >
+                              <span className="font-semibold">
+                                {s === 'COMPLETED' && role === 'TECH' && !inPendingReturn
+                                  ? 'ส่งขออนุมัติปิดงาน'
+                                  : getStatusLabel(s)}
+                              </span>
+                              <span className="shrink-0 text-[11px] text-primary">
+                                {s === 'PENDING_RETURN'
+                                  ? 'ระบุนัดคืน (ถ้ามี)...'
+                                  : s === 'COMPLETED'
+                                    ? role === 'TECH' && !inPendingReturn
+                                      ? 'ส่งตรวจรับ...'
+                                      : 'ยืนยันปิดงาน...'
+                                    : 'เปลี่ยนทันที →'}
+                              </span>
+                            </button>
+                          ))}
+
+                          {riskySecondaryStatuses.length > 0 && (
+                            <>
+                              <div className="my-1.5 border-t border-border" />
+                              {riskySecondaryStatuses.map((s) => (
+                                <button
+                                  key={s}
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => void handleQuickStatusChange(s)}
+                                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 sm:py-2"
+                                >
+                                  <span className="font-semibold">{getStatusLabel(s)}</span>
+                                  <span className="shrink-0 text-[11px]">ระบุเหตุผล...</span>
+                                </button>
+                              ))}
+                            </>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
             ) : null}
 
             <div className="relative">
