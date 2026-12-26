@@ -1165,7 +1165,7 @@ function JobView({ job }: { job: RepairJob }) {
             {next.length > 0 && (canWork || role === 'FRONT') ? (
               <select
                 aria-label="เปลี่ยนสถานะใบงาน"
-                className="native-select h-10 min-w-56 rounded-md border border-sidebar-border bg-background px-3 text-sm font-semibold text-foreground"
+                className="native-select h-10 w-auto max-w-full shrink-0 rounded-md border border-sidebar-border bg-background px-3 pr-8 text-sm font-semibold text-foreground sm:max-w-64"
                 value=""
                 disabled={Boolean(changingStatusTo) || isClosing || revertingStatus}
                 onChange={(e) => {
