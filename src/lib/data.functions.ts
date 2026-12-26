@@ -35,6 +35,24 @@ const dbError = "บันทึกข้อมูลไม่สำเร็จ
 const OWNER_USERNAME = "nititorn01";
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ALL_JOB_STATUSES = new Set([
+  "RECEIVED",
+  "WAITING_ASSIGN",
+  "ASSIGNED",
+  "SCHEDULED",
+  "IN_PROGRESS",
+  "WAITING_PARTS",
+  "WAITING_APPROVAL",
+  "PENDING_RETURN",
+  "COMPLETED",
+  "CANCELLED",
+]);
+
+function normalizeNullableDateTime(value: string | null | undefined): string | null {
+  if (value == null) return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 function isOwnerRow(row: Row | null | undefined): boolean {
   if (!row) return false;
@@ -299,7 +317,7 @@ export const createRepairJob = createServerFn({ method: "POST" })
           symptom,
           status: initialStatus,
           technician_id: techId,
-          appointment_at: data.appointmentAt?.trim() || null,
+          appointment_at: normalizeNullableDateTime(data.appointmentAt),
           urgency: data.urgency || "LOW",
           note: combinedNote,
           created_by: profile.id,
@@ -377,7 +395,11 @@ const jobPatchSchema = z.object({
   resolution: z.string().max(5000).nullish(),
   result: z.string().max(5000).nullish(),
   note: z.string().max(5000).nullish(),
-  appointmentAt: z.string().nullish(),
+  appointmentAt: z.string().nullable().optional(),
+  returnAppointmentAt: z.string().nullable().optional(),
+  return_appointment_at: z.string().nullable().optional(),
+  returnAppointmentNote: z.string().max(1000).nullable().optional(),
+  return_appointment_note: z.string().max(1000).nullable().optional(),
   repairApprovedAt: z.string().nullish(),
   repair_approved_at: z.string().nullish(),
   completionRequestedAt: z.string().nullable().optional(),
@@ -443,7 +465,31 @@ export const updateRepairJob = createServerFn({ method: "POST" })
       if (data.patch.result !== undefined) dbPatch.result = data.patch.result;
       if (data.patch.note !== undefined) dbPatch.note = data.patch.note;
       if (data.patch.appointmentAt !== undefined)
-        dbPatch.appointment_at = data.patch.appointmentAt;
+        dbPatch.appointment_at = normalizeNullableDateTime(data.patch.appointmentAt);
+
+      const returnAppointmentAt =
+        data.patch.returnAppointmentAt !== undefined
+          ? data.patch.returnAppointmentAt
+          : data.patch.return_appointment_at;
+      if (
+        returnAppointmentAt !== undefined &&
+        "return_appointment_at" in jobRow
+      ) {
+        dbPatch.return_appointment_at =
+          normalizeNullableDateTime(returnAppointmentAt);
+      }
+
+      const returnAppointmentNote =
+        data.patch.returnAppointmentNote !== undefined
+          ? data.patch.returnAppointmentNote
+          : data.patch.return_appointment_note;
+      if (
+        returnAppointmentNote !== undefined &&
+        "return_appointment_note" in jobRow
+      ) {
+        dbPatch.return_appointment_note =
+          returnAppointmentNote?.trim() || null;
+      }
 
       const approvedAt =
         data.patch.repairApprovedAt ?? data.patch.repair_approved_at;
@@ -679,10 +725,16 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
         ) => string[]
       )(job.status, profile.role);
 
+      const canPickAnyStatus =
+        profile.role === "ADMIN" ||
+        profile.role === "FRONT" ||
+        (profile.role === "TECH" && job.technicianId === profile.id);
+
       if (
         !isNoteOnlyLog &&
         !isRevertToPrevious &&
-        !nextAllowed.includes(data.to)
+        !nextAllowed.includes(data.to) &&
+        !(canPickAnyStatus && ALL_JOB_STATUSES.has(data.to))
       ) {
         return fail("ไม่สามารถเปลี่ยนเป็นสถานะนี้ได้");
       }
