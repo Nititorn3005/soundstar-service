@@ -3,15 +3,15 @@ import type {
   Company,
   InventoryItem,
   InventoryTx,
-  JobHistory,
-  JobPart,
+  JobHistoryEntry as JobHistory,
+  JobPartUsage as JobPart,
   JobStatus,
   Profile,
   RepairJob,
   ReturnReason,
   Role,
-  TxType,
-  Urgency,
+  TransactionType as TxType,
+  UrgencyLevel as Urgency,
 } from '../domain'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -60,7 +60,7 @@ export function toProfile(r: Row): Profile {
     phone: str(r.phone) || undefined,
     createdAt: r.created_at,
     mustChangePassword: !!r.must_change_password,
-  }
+  } as Profile
 }
 
 export function toCompany(r: Row | null | undefined): Company {
@@ -84,8 +84,10 @@ export function toItem(r: Row, showCost: boolean): InventoryItem {
     category: r.category ?? '',
     compatible: r.compatible ?? '',
     unit: r.unit,
+    qty: Number(r.on_hand ?? 0),
     onHand: Number(r.on_hand ?? 0),
     minQty: Number(r.min_threshold ?? 0),
+    price: showCost ? Number(r.cost_price ?? 0) : 0,
     cost: showCost ? Number(r.cost_price ?? 0) : 0,
     location: r.location ?? '',
     note: str(r.note) || undefined,
@@ -96,8 +98,8 @@ const TX_TYPE: Record<string, TxType> = {
   IN: 'IN',
   OUT: 'OUT',
   ADJUST: 'ADJUST',
-  REVERSAL: 'REVERSAL',
-  REVERSE: 'REVERSAL',
+  REVERSAL: 'ADJUST',
+  REVERSE: 'ADJUST',
 }
 
 /**
@@ -109,10 +111,10 @@ export function toTransactions(rows: Row[], items: Row[]): InventoryTx[] {
   const byId = new Map(rows.map((r) => [r.id, r]))
   const delta = (r: Row, depth = 0): number => {
     const q = Number(r.qty)
-    const type = TX_TYPE[r.type] ?? 'ADJUST'
-    if (type === 'IN') return Math.abs(q)
-    if (type === 'OUT') return -Math.abs(q)
-    if (type === 'REVERSAL' && r.reverses_id && depth < 4) {
+    const rawType = String(r.type ?? '').toUpperCase()
+    if (rawType === 'IN') return Math.abs(q)
+    if (rawType === 'OUT') return -Math.abs(q)
+    if ((rawType === 'REVERSAL' || rawType === 'REVERSE') && r.reverses_id && depth < 4) {
       const orig = byId.get(r.reverses_id)
       if (orig) return -delta(orig, depth + 1)
     }
@@ -120,7 +122,8 @@ export function toTransactions(rows: Row[], items: Row[]): InventoryTx[] {
   }
   const balance = new Map(items.map((i) => [i.id, Number(i.on_hand ?? 0)]))
   return rows.map((r) => {
-    const type = TX_TYPE[r.type] ?? 'ADJUST'
+    const rawType = String(r.type ?? '').toUpperCase()
+    const type: TxType = TX_TYPE[rawType] ?? 'ADJUST'
     const d = delta(r)
     const after = balance.get(r.item_id) ?? 0
     balance.set(r.item_id, after - d)
@@ -216,8 +219,9 @@ function mapJobItems(r: Row, baseBm: { brand: string; model: string }) {
   }
 
   const sorted = [...rawItems].sort((a, b) => {
-    const byTime = String(a.created_at ?? '').localeCompare(String(b.created_at ?? ''))
-    if (byTime !== 0) return byTime
+    const aTime = a.created_at ? Date.parse(String(a.created_at)) : Number.MAX_SAFE_INTEGER
+    const bTime = b.created_at ? Date.parse(String(b.created_at)) : Number.MAX_SAFE_INTEGER
+    if (aTime !== bTime) return aTime - bTime
     return String(a.id ?? '').localeCompare(String(b.id ?? ''))
   })
 
@@ -294,7 +298,7 @@ export function toJob(r: Row, parts: JobPart[]): RepairJob {
     return_appointment_at: returnAppointmentAt,
     returnAppointmentNote,
     return_appointment_note: returnAppointmentNote,
-    urgency: ((r.urgency as Urgency) ?? 'NORMAL') as Urgency,
+    urgency: ((r.urgency as Urgency) ?? 'LOW') as Urgency,
     status: toStatus(r.status),
     note: cleanNote(r.note),
     diagnosis: cleanNote(r.diagnosis),
