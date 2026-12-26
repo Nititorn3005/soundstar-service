@@ -1896,8 +1896,12 @@ function JobView({ job }: { job: RepairJob }) {
         <div className="flex items-start justify-between border-b-2 border-black pb-2">
           <div>
             <h1 className="text-base font-bold">{company.nameTh}</h1>
+            {company.nameEn && <p className="text-[10px] text-neutral-600">{company.nameEn}</p>}
             <p className="text-[11px] text-neutral-700">{company.address || ''}</p>
-            <p className="text-[11px] text-neutral-700">โทร: {company.phone || '-'}</p>
+            <p className="text-[11px] text-neutral-700">
+              โทร: {company.phone || company.phones || '-'}
+              {company.taxId ? ` | เลขประจำตัวผู้เสียภาษี: ${company.taxId}` : ''}
+            </p>
           </div>
           <div className="text-right">
             <p className="text-sm font-bold">
@@ -1911,9 +1915,10 @@ function JobView({ job }: { job: RepairJob }) {
         </div>
 
         <div className="mt-2 grid grid-cols-2 gap-2 border border-black p-2 text-[11px]">
-          <div>
+          <div className="space-y-0.5">
             <p>
               <strong>ลูกค้า:</strong> {job.customerName}
+              {contactName ? ` (ผู้ติดต่อ: ${contactName})` : ''}
             </p>
             <p>
               <strong>โทร:</strong> {job.phone}
@@ -1921,8 +1926,13 @@ function JobView({ job }: { job: RepairJob }) {
             <p>
               <strong>ที่อยู่:</strong> {addressText || '-'}
             </p>
+            {noteText && (
+              <p>
+                <strong>หมายเหตุ:</strong> {noteText}
+              </p>
+            )}
           </div>
-          <div>
+          <div className="space-y-0.5">
             <p>
               <strong>สถานะ:</strong> {getStatusLabel(job.status)}
             </p>
@@ -1930,24 +1940,49 @@ function JobView({ job }: { job: RepairJob }) {
               <strong>ความเร่งด่วน:</strong> {URGENCY_LABEL[job.urgency || 'MEDIUM']}
             </p>
             <p>
+              <strong>ช่างผู้รับผิดชอบ:</strong> {job.technicianId ? profileName(job.technicianId) : 'ยังไม่มอบหมาย'}
+            </p>
+            <p>
               <strong>นัดเข้าหน้างาน:</strong> {apptAt ? fmtDateTime(apptAt) : '-'}
             </p>
             {returnApptAt && (
               <p>
                 <strong>นัดส่งเครื่องคืน:</strong> {fmtDateTime(returnApptAt)}
+                {returnApptNote ? ` (${returnApptNote})` : ''}
               </p>
             )}
           </div>
         </div>
 
         <div className="mt-2 border border-black p-2 text-[11px]">
-          <p className="font-bold">รายการเครื่องซ่อม</p>
-          {jobItems.map((it, idx) => (
-            <p key={it.id} className="mt-0.5">
-              {idx + 1}. {formatBrandModel(it)} ({it.machineType})
-              {it.serialNo && it.serialNo !== '-' ? ` · S/N: ${it.serialNo}` : ''} — อาการ: {it.symptom}
-            </p>
-          ))}
+          <p className="mb-1 font-bold">รายการเครื่องซ่อม ({jobItems.length} เครื่อง)</p>
+          <table className="w-full border-collapse border border-black text-[10.5px]">
+            <thead>
+              <tr className="bg-neutral-100">
+                <th className="w-10 border border-black px-1.5 py-1 text-center">ลำดับ</th>
+                <th className="border border-black px-1.5 py-1 text-left">ประเภทเครื่อง</th>
+                <th className="border border-black px-1.5 py-1 text-left">ยี่ห้อ / รุ่น</th>
+                <th className="border border-black px-1.5 py-1 text-left">หมายเลขเครื่อง (S/N)</th>
+                <th className="border border-black px-1.5 py-1 text-left">อาการเสียที่แจ้ง</th>
+              </tr>
+            </thead>
+            <tbody>
+              {jobItems.map((it, idx) => (
+                <tr key={it.id}>
+                  <td className="border border-black px-1.5 py-1 text-center">{idx + 1}</td>
+                  <td className="border border-black px-1.5 py-1">{it.machineType || '-'}</td>
+                  <td className="border border-black px-1.5 py-1">{formatBrandModel(it)}</td>
+                  <td className="border border-black px-1.5 py-1 font-ticket">
+                    {it.serialNo && it.serialNo !== '-' ? it.serialNo : '-'}
+                  </td>
+                  <td className="border border-black px-1.5 py-1">
+                    <p>{it.symptom || '-'}</p>
+                    {it.details && <p className="text-[10px] text-neutral-600">รายละเอียด: {it.details}</p>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
 
         {activePrintMode === 'QUOTE' ? (
@@ -1989,42 +2024,95 @@ function JobView({ job }: { job: RepairJob }) {
             </div>
           </>
         ) : (
-          <div className="mt-2 border border-black p-2 text-[11px]">
-            <p className="font-bold">บันทึกผลการตรวจสอบ / อะไหล่ที่ใช้</p>
-            {jobItems.length > 1 ? (
-              <div className="mt-1 space-y-2">
-                {jobItems.map((it, idx) => (
-                  <div key={it.id} className="border-t border-neutral-300 pt-1 first:border-t-0 first:pt-0">
-                    <p className="font-semibold">
-                      เครื่องที่ {idx + 1}/{jobItems.length} · {formatBrandModel(it)}
-                      {it.serialNo && it.serialNo !== '-' ? ` (S/N: ${it.serialNo})` : ''}
-                    </p>
-                    <p>ผลการตรวจสอบ: {it.diagnosis || '........................................................'}</p>
-                    <p>วิธีแก้ไข: {it.resolution || '........................................................'}</p>
-                    <p>ผลการซ่อม: {it.result || '........................................................'}</p>
-                  </div>
-                ))}
+          <>
+            <div className="mt-2 border border-black p-2 text-[11px]">
+              <p className="mb-1 font-bold">รายการอะไหล่ที่ใช้ / วัสดุอุปกรณ์</p>
+              <table className="w-full border-collapse border border-black text-[10.5px]">
+                <thead>
+                  <tr className="bg-neutral-100">
+                    <th className="w-10 border border-black px-1.5 py-1 text-center">ลำดับ</th>
+                    <th className="w-28 border border-black px-1.5 py-1 text-left">รหัสอะไหล่</th>
+                    <th className="border border-black px-1.5 py-1 text-left">รายการอะไหล่ / รายละเอียด</th>
+                    <th className="w-20 border border-black px-1.5 py-1 text-right">จำนวน</th>
+                    <th className="border border-black px-1.5 py-1 text-left">หมายเหตุ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(job.parts || []).map((p, idx) => {
+                    const inv = inventory.find((x) => x.id === p.partId)
+                    return (
+                      <tr key={`${p.partId}-${idx}`}>
+                        <td className="border border-black px-1.5 py-1 text-center">{idx + 1}</td>
+                        <td className="border border-black px-1.5 py-1 font-ticket">{inv?.code || '-'}</td>
+                        <td className="border border-black px-1.5 py-1">{inv?.name || 'อะไหล่'}</td>
+                        <td className="border border-black px-1.5 py-1 text-right">
+                          {p.qty} {inv?.unit || 'ชิ้น'}
+                        </td>
+                        <td className="border border-black px-1.5 py-1">เบิกจากระบบ</td>
+                      </tr>
+                    )
+                  })}
+                  {Array.from({ length: Math.max(2, 5 - (job.parts || []).length) }).map((_, idx) => {
+                    const rowNo = (job.parts || []).length + idx + 1
+                    return (
+                      <tr key={`blank-part-${idx}`}>
+                        <td className="border border-black px-1.5 py-2 text-center">{rowNo}</td>
+                        <td className="border border-black px-1.5 py-2" />
+                        <td className="border border-black px-1.5 py-2" />
+                        <td className="border border-black px-1.5 py-2" />
+                        <td className="border border-black px-1.5 py-2" />
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="mt-2 border border-black p-2 text-[11px]">
+              <p className="font-bold">บันทึกผลการตรวจสอบและผลการซ่อม</p>
+              {jobItems.length > 1 ? (
+                <div className="mt-1 space-y-2">
+                  {jobItems.map((it, idx) => (
+                    <div key={it.id} className="border-t border-neutral-300 pt-1 first:border-t-0 first:pt-0">
+                      <p className="font-semibold">
+                        เครื่องที่ {idx + 1}/{jobItems.length} · {formatBrandModel(it)}
+                        {it.serialNo && it.serialNo !== '-' ? ` (S/N: ${it.serialNo})` : ''}
+                      </p>
+                      <p>ผลการตรวจสอบ: {it.diagnosis || '........................................................'}</p>
+                      <p>วิธีแก้ไข: {it.resolution || '........................................................'}</p>
+                      <p>ผลการซ่อม: {it.result || '........................................................'}</p>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <>
+                  <p className="mt-1">ผลการตรวจสอบ: {job.diagnosis || '........................................................'}</p>
+                  <p className="mt-1">วิธีแก้ไข: {job.resolution || '........................................................'}</p>
+                  <p className="mt-1">ผลการซ่อม: {job.result || '........................................................'}</p>
+                </>
+              )}
+              <div className="mt-1.5 flex flex-wrap gap-x-6 gap-y-1 border-t border-neutral-300 pt-1.5 text-[10px]">
+                <span>[ ] ซ่อมสำเร็จ / ทดสอบผ่าน</span>
+                <span>[ ] รออะไหล่เพิ่มเติม</span>
+                <span>[ ] ลูกค้าไม่อนุมัติซ่อม</span>
+                <span>[ ] รับประกันงานซ่อม 30 วัน</span>
               </div>
-            ) : (
-              <>
-                <p className="mt-1">ผลการตรวจสอบ: {job.diagnosis || '........................................................'}</p>
-                <p className="mt-1">วิธีแก้ไข: {job.resolution || '........................................................'}</p>
-                <p className="mt-1">ผลการซ่อม: {job.result || '........................................................'}</p>
-              </>
-            )}
-          </div>
+            </div>
+          </>
         )}
 
-        <div className="mt-6 grid grid-cols-2 gap-8 text-center text-[11px]">
+        <div className="mt-5 grid grid-cols-2 gap-8 text-center text-[11px]">
           <div>
-            <div className="mx-auto w-44 border-b border-black pt-6" />
+            <div className="mx-auto w-48 border-b border-black pt-6" />
             <p className="mt-1">ผู้รับมอบ / ช่างผู้ปฏิบัติงาน</p>
+            <p className="text-[10px] text-neutral-600">วันที่ ......./......./....... เวลา ............</p>
           </div>
           <div>
-            <div className="mx-auto w-44 border-b border-black pt-6" />
+            <div className="mx-auto w-48 border-b border-black pt-6" />
             <p className="mt-1">
               {activePrintMode === 'QUOTE' ? 'ผู้มีอำนาจอนุมัติ / ลูกค้า' : 'ผู้รับเครื่องคืน / ลูกค้า'}
             </p>
+            <p className="text-[10px] text-neutral-600">วันที่ ......./......./....... เวลา ............</p>
           </div>
         </div>
       </div>
