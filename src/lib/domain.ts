@@ -4,11 +4,15 @@ export type Role = 'ADMIN' | 'FRONT' | 'RECEPTION' | 'TECH'
 
 export interface Profile {
   id: string
+  username?: string
   fullName: string
   role: Role
   phone?: string
+  active?: boolean
   canApprove?: boolean
   can_approve?: boolean
+  isOwner?: boolean
+  createdAt?: string
 }
 
 export const ROLE_LABEL: Record<Role | string, string> = {
@@ -149,6 +153,8 @@ export const TX_LABEL: Record<TransactionType, string> = {
 export interface JobPartUsage {
   partId: string
   qty: number
+  at?: string
+  by?: string
 }
 
 export interface JobQuoteItem {
@@ -158,17 +164,49 @@ export interface JobQuoteItem {
   unitPrice: number
 }
 
+export interface JobItem {
+  id?: string
+  applianceType?: string
+  machineType?: string
+  brand: string
+  model?: string | null
+  serialNumber?: string | null
+  serialNo?: string | null
+  purchaseDate?: string | null
+  symptom: string
+  details?: string | null
+  diagnosis?: string | null
+  resolution?: string | null
+  result?: string | null
+}
+
+export interface JobHistoryEntry {
+  id: string
+  from: JobStatus | string | null
+  to: JobStatus | string
+  at: string
+  by?: string
+  note?: string | null
+}
+
 export interface Job {
   id: string
   jobNo: string
   customerName: string
   phone: string
+  contactName?: string | null
+  address?: string
   brand: string
   model: string
+  serialNo?: string | null
   symptom: string
+  details?: string | null
+  items?: JobItem[]
   technicianId?: string
   status: JobStatus
   receivedAt: string
+  receivedBy?: string
+  updatedAt?: string
   dueDate?: string
   appointmentAt?: string | null
   returnAppointmentAt?: string | null
@@ -179,6 +217,7 @@ export interface Job {
   urgency?: UrgencyLevel
   machineType?: string
   parts?: JobPartUsage[]
+  history?: JobHistoryEntry[]
   diagnosis?: string
   resolution?: string
   result?: string
@@ -201,10 +240,16 @@ export interface InventoryItem {
   id: string
   code: string
   name: string
+  category?: string
+  compatible?: string
   qty: number
   minQty: number
+  minStock?: number
+  reorderPoint?: number
   unit: string
   price: number
+  location?: string
+  note?: string | null
   onHand?: number
   sellPrice?: number
   cost?: number
@@ -218,6 +263,21 @@ export interface InventoryTransaction {
   balanceAfter: number
   at: string
   by: string
+  jobId?: string | null
+  reference?: string | null
+  reason?: string | null
+}
+
+export type InventoryTx = InventoryTransaction
+
+export interface Company {
+  id?: string
+  nameTh: string
+  nameEn: string
+  address: string
+  phone?: string
+  phones: string
+  taxId?: string | null
 }
 
 export interface StatusMeta {
