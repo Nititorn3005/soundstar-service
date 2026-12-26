@@ -13,6 +13,7 @@ export interface Profile {
   can_approve?: boolean
   isOwner?: boolean
   createdAt?: string
+  mustChangePassword?: boolean
 }
 
 export const ROLE_LABEL: Record<Role | string, string> = {
@@ -123,6 +124,7 @@ export const RETURN_REASON_LABEL: Record<ReturnReason, string> = {
 }
 
 export type UrgencyLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT'
+export type Urgency = UrgencyLevel
 
 export const URGENCY_LABEL: Record<UrgencyLevel | string, string> = {
   LOW: 'ปกติ',
@@ -142,7 +144,17 @@ export const MACHINE_TYPES = [
   'อื่นๆ',
 ]
 
+export interface ApplianceModel {
+  id: string
+  applianceType: string
+  brand: string
+  model: string
+  isActive?: boolean
+  createdAt?: string
+}
+
 export type TransactionType = 'IN' | 'OUT' | 'ADJUST'
+export type TxType = TransactionType
 
 export const TX_LABEL: Record<TransactionType, string> = {
   IN: 'รับเข้าสต๊อก',
@@ -156,6 +168,7 @@ export interface JobPartUsage {
   at?: string
   by?: string
 }
+export type JobPart = JobPartUsage
 
 export interface JobQuoteItem {
   description?: string
@@ -188,6 +201,7 @@ export interface JobHistoryEntry {
   by?: string
   note?: string | null
 }
+export type JobHistory = JobHistoryEntry
 
 export interface Job {
   id: string
