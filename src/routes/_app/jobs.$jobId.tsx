@@ -129,6 +129,19 @@ export const Route = createFileRoute('/_app/jobs/$jobId')({
   component: JobDetail,
 })
 
+function getCompanyLogoSrc(company: unknown): string | undefined {
+  const c = company as
+    | {
+        logoUrl?: string | null
+        logo_url?: string | null
+        logo?: string | null
+      }
+    | undefined
+  const raw = c?.logoUrl ?? c?.logo_url ?? c?.logo
+  if (!raw || !String(raw).trim()) return '/logo.png'
+  return String(raw).trim()
+}
+
 function isPendingReturn(status: unknown): boolean {
   const s = String(status ?? '').trim().toUpperCase()
   return s === 'PENDING_RETURN' || s === 'WAITING_RETURN' || s === 'RETURN_PENDING'
@@ -442,17 +455,25 @@ function fmtMoney(n: number): string {
 function applyPrintLayout(el: HTMLElement, compact: number, fs: number) {
   const c = Math.max(0, Math.min(1, compact))
   const lerp = (start: number, end: number) => +(start + (end - start) * c).toFixed(2)
-  const fsRatio = Math.max(0, Math.min(1, (12 - fs) / (12 - 9)))
-  const logoH = +(lerp(54, 36) - fsRatio * 6).toFixed(2)
+  const fsRatio = Math.max(0, Math.min(1, (11.5 - fs) / (11.5 - 9.25)))
+  const logoH = +(lerp(52, 36) - fsRatio * 6).toFixed(2)
 
   el.style.setProperty('--p-fs', `${fs.toFixed(2)}px`)
-  el.style.setProperty('--p-gap', `${lerp(8, 3)}px`)
-  el.style.setProperty('--p-pad', `${lerp(9, 3.5)}px`)
-  el.style.setProperty('--p-cell-y', `${lerp(6, 2)}px`)
-  el.style.setProperty('--p-line-pt', `${lerp(16, 8)}px`)
-  el.style.setProperty('--p-sig-gap', `${lerp(28, 14)}px`)
+  el.style.setProperty('--p-gap', `${lerp(7, 3)}px`)
+  el.style.setProperty('--p-pad', `${lerp(8, 3.5)}px`)
+  el.style.setProperty('--p-cell-y', `${lerp(5.5, 2)}px`)
+  el.style.setProperty('--p-line-pt', `${lerp(14, 8)}px`)
+  el.style.setProperty('--p-sig-gap', `${lerp(24, 14)}px`)
   el.style.setProperty('--p-logo-h', `${Math.max(28, logoH)}px`)
-  el.style.setProperty('--p-lh', `${lerp(1.32, 1.18)}`)
+  el.style.setProperty('--p-lh', `${lerp(1.28, 1.16)}`)
+}
+
+function isChromiumDesktopPrint(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile|CriOS|FxiOS/i.test(ua)
+  const isChromium = /Chrome|Chromium|Edg/i.test(ua) && !/OPR|Opera/i.test(ua)
+  return isChromium && !isMobile
 }
 
 function fitSheetToOnePageSync(el: HTMLElement | null) {
@@ -467,12 +488,15 @@ function fitSheetToOnePageSync(el: HTMLElement | null) {
 
   const styleWithZoom = el.style as CSSStyleDeclaration & { zoom?: string }
   styleWithZoom.zoom = ''
+  el.style.transform = ''
+  el.style.transformOrigin = ''
   el.classList.add('print-measuring')
+
   try {
     const measureHeight = () => Math.max(el.scrollHeight, Math.ceil(el.getBoundingClientRect().height))
 
     let compact = 0
-    let fs = 12
+    let fs = 11.5
     applyPrintLayout(el, compact, fs)
 
     while (measureHeight() > maxHeight && compact < 1) {
@@ -480,14 +504,14 @@ function fitSheetToOnePageSync(el: HTMLElement | null) {
       applyPrintLayout(el, compact, fs)
     }
 
-    while (measureHeight() > maxHeight && fs > 9) {
-      fs = Math.max(9, +(fs - 0.25).toFixed(2))
+    while (measureHeight() > maxHeight && fs > 9.25) {
+      fs = Math.max(9.25, +(fs - 0.25).toFixed(2))
       applyPrintLayout(el, 1, fs)
     }
 
     const finalHeight = measureHeight()
-    if (finalHeight > maxHeight) {
-      const ratio = Math.max(0.55, Math.min(1, maxHeight / finalHeight))
+    if (finalHeight > maxHeight && isChromiumDesktopPrint()) {
+      const ratio = Math.max(0.72, Math.min(1, maxHeight / finalHeight))
       styleWithZoom.zoom = ratio.toFixed(3)
     }
   } finally {
@@ -543,6 +567,7 @@ function JobView({ job }: { job: RepairJob }) {
   const printSheetRef = React.useRef<HTMLDivElement | null>(null)
   const [printRequest, setPrintRequest] = React.useState<{ mode: 'FIELD' | 'QUOTE'; seq: number } | null>(null)
   const activePrintMode = printRequest?.mode ?? 'FIELD'
+  const companyLogoSrc = React.useMemo(() => getCompanyLogoSrc(company), [company])
 
   React.useEffect(() => {
     if (!openMenu) return
@@ -564,8 +589,18 @@ function JobView({ job }: { job: RepairJob }) {
 
   React.useEffect(() => {
     const onBeforePrint = () => fitSheetToOnePageSync(printSheetRef.current)
+    const onAfterPrint = () => {
+      const el = printSheetRef.current
+      if (!el) return
+      const styleWithZoom = el.style as CSSStyleDeclaration & { zoom?: string }
+      styleWithZoom.zoom = ''
+    }
     window.addEventListener('beforeprint', onBeforePrint)
-    return () => window.removeEventListener('beforeprint', onBeforePrint)
+    window.addEventListener('afterprint', onAfterPrint)
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint)
+      window.removeEventListener('afterprint', onAfterPrint)
+    }
   }, [])
 
   React.useEffect(() => {
@@ -1430,7 +1465,7 @@ function JobView({ job }: { job: RepairJob }) {
                     <Wrench className="size-4 text-primary" />
                     <div>
                       <p className="font-semibold">พิมพ์ใบช่างออกหน้างาน</p>
-                      <p className="text-[10px] text-muted-foreground">ฟอร์มบันทึกซ่อม + ตารางอะไหล่ (A4)</p>
+                      <p className="text-[10px] text-muted-foreground">ฟอร์มตารางเต็ม + อะไหล่ (A4)</p>
                     </div>
                   </button>
                   <button
@@ -1892,92 +1927,192 @@ function JobView({ job }: { job: RepairJob }) {
         </DialogContent>
       </Dialog>
 
-      <div ref={printSheetRef} className="print-sheet hidden print:block">
-        <div className="flex items-start justify-between border-b-2 border-black pb-2">
-          <div>
-            <h1 className="text-base font-bold">{company.nameTh}</h1>
-            {company.nameEn && <p className="text-[10px] text-neutral-600">{company.nameEn}</p>}
-            <p className="text-[11px] text-neutral-700">{company.address || ''}</p>
-            <p className="text-[11px] text-neutral-700">
-              โทร: {company.phone || company.phones || '-'}
-              {company.taxId ? ` | เลขประจำตัวผู้เสียภาษี: ${company.taxId}` : ''}
-            </p>
-          </div>
-          <div className="text-right">
-            <p className="text-sm font-bold">
-              {activePrintMode === 'QUOTE' ? 'ใบเสนอราคาซ่อม / QUOTATION' : 'ใบปฏิบัติงานซ่อมหน้างาน / JOB SHEET'}
-            </p>
-            <p className="font-ticket text-xs">
-              เลขที่: {activePrintMode === 'QUOTE' ? `QT-${job.jobNo}` : job.jobNo}
-            </p>
-            <p className="text-[11px]">วันที่รับแจ้ง: {fmtDateTime(job.receivedAt)}</p>
-          </div>
-        </div>
+      {/* ฟอร์มตารางเต็มสำหรับพิมพ์ A4 1 หน้า */}
+      <div
+        ref={printSheetRef}
+        className="print-sheet hidden print:block text-black"
+        style={{
+          fontSize: 'var(--p-fs, 11.5px)',
+          lineHeight: 'var(--p-lh, 1.26)',
+        }}
+      >
+        <table className="w-full table-fixed border-collapse border-b-2 border-black">
+          <tbody>
+            <tr>
+              <td className="w-[62%] pr-3 align-top" style={{ paddingBottom: 'var(--p-pad, 7px)' }}>
+                <div className="flex items-start gap-2.5">
+                  {companyLogoSrc && (
+                    <img
+                      src={companyLogoSrc}
+                      alt={company.nameTh || 'โลโก้บริษัท'}
+                      style={{ height: 'var(--p-logo-h, 46px)' }}
+                      className="w-auto shrink-0 object-contain"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none'
+                      }}
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <h1 className="text-[1.22em] font-bold tracking-tight">{company.nameTh}</h1>
+                    {company.nameEn && <p className="text-[0.85em] text-neutral-700">{company.nameEn}</p>}
+                    <p className="text-[0.9em] text-neutral-800">{company.address || '-'}</p>
+                    <p className="text-[0.9em] text-neutral-800">
+                      โทร: {company.phone || company.phones || '-'}
+                      {company.taxId ? ` | เลขประจำตัวผู้เสียภาษี: ${company.taxId}` : ''}
+                    </p>
+                  </div>
+                </div>
+              </td>
+              <td
+                className="w-[38%] border border-black text-right align-top"
+                style={{ padding: 'var(--p-cell-y, 4px) 8px' }}
+              >
+                <p className="text-[1.02em] font-bold">
+                  {activePrintMode === 'QUOTE' ? 'ใบเสนอราคาซ่อม / QUOTATION' : 'ใบปฏิบัติงานซ่อมหน้างาน / JOB SHEET'}
+                </p>
+                <p className="font-ticket text-[1em] font-semibold">
+                  เลขที่: {activePrintMode === 'QUOTE' ? `QT-${job.jobNo}` : job.jobNo}
+                </p>
+                <p className="text-[0.85em]">รับแจ้ง: {fmtDateTime(job.receivedAt)}</p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
 
-        <div className="mt-2 grid grid-cols-2 gap-2 border border-black p-2 text-[11px]">
-          <div className="space-y-0.5">
-            <p>
-              <strong>ลูกค้า:</strong> {job.customerName}
-              {contactName ? ` (ผู้ติดต่อ: ${contactName})` : ''}
-            </p>
-            <p>
-              <strong>โทร:</strong> {job.phone}
-            </p>
-            <p>
-              <strong>ที่อยู่:</strong> {addressText || '-'}
-            </p>
-            {noteText && (
-              <p>
-                <strong>หมายเหตุ:</strong> {noteText}
-              </p>
-            )}
-          </div>
-          <div className="space-y-0.5">
-            <p>
-              <strong>สถานะ:</strong> {getStatusLabel(job.status)}
-            </p>
-            <p>
-              <strong>ความเร่งด่วน:</strong> {URGENCY_LABEL[job.urgency || 'MEDIUM']}
-            </p>
-            <p>
-              <strong>ช่างผู้รับผิดชอบ:</strong> {job.technicianId ? profileName(job.technicianId) : 'ยังไม่มอบหมาย'}
-            </p>
-            <p>
-              <strong>นัดเข้าหน้างาน:</strong> {apptAt ? fmtDateTime(apptAt) : '-'}
-            </p>
-            {returnApptAt && (
-              <p>
-                <strong>นัดส่งเครื่องคืน:</strong> {fmtDateTime(returnApptAt)}
+        <table
+          className="w-full table-fixed border-collapse border border-black"
+          style={{ marginTop: 'var(--p-gap, 6px)' }}
+        >
+          <tbody>
+            <tr className="break-inside-avoid">
+              <th
+                className="w-[15%] border border-black bg-neutral-100 text-left font-semibold"
+                style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+              >
+                ลูกค้า
+              </th>
+              <td className="w-[35%] break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                <span className="font-semibold">{job.customerName}</span>
+                {contactName ? ` (${contactName})` : ''}
+              </td>
+              <th
+                className="w-[16%] border border-black bg-neutral-100 text-left font-semibold"
+                style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+              >
+                สถานะ / ด่วน
+              </th>
+              <td className="w-[34%] break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                {getStatusLabel(job.status)} · {URGENCY_LABEL[job.urgency || 'MEDIUM']}
+              </td>
+            </tr>
+            <tr className="break-inside-avoid">
+              <th
+                className="border border-black bg-neutral-100 text-left font-semibold"
+                style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+              >
+                เบอร์โทร
+              </th>
+              <td className="border border-black font-ticket" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                {job.phone || '-'}
+              </td>
+              <th
+                className="border border-black bg-neutral-100 text-left font-semibold"
+                style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+              >
+                ช่างผู้รับผิดชอบ
+              </th>
+              <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                {job.technicianId ? profileName(job.technicianId) : 'ยังไม่มอบหมาย'}
+              </td>
+            </tr>
+            <tr className="break-inside-avoid">
+              <th
+                className="border border-black bg-neutral-100 text-left font-semibold"
+                style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+              >
+                นัดเข้าหน้างาน
+              </th>
+              <td className="border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                {apptAt ? fmtDateTime(apptAt) : '-'}
+              </td>
+              <th
+                className="border border-black bg-neutral-100 text-left font-semibold"
+                style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+              >
+                นัดส่งเครื่องคืน
+              </th>
+              <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                {returnApptAt ? fmtDateTime(returnApptAt) : '-'}
                 {returnApptNote ? ` (${returnApptNote})` : ''}
-              </p>
+              </td>
+            </tr>
+            <tr className="break-inside-avoid">
+              <th
+                className="border border-black bg-neutral-100 text-left font-semibold"
+                style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+              >
+                ที่อยู่หน้างาน
+              </th>
+              <td colSpan={3} className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                {addressText || '-'}
+              </td>
+            </tr>
+            {noteText && (
+              <tr className="break-inside-avoid">
+                <th
+                  className="border border-black bg-neutral-100 text-left font-semibold"
+                  style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+                >
+                  หมายเหตุ
+                </th>
+                <td colSpan={3} className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                  {noteText}
+                </td>
+              </tr>
             )}
-          </div>
-        </div>
+          </tbody>
+        </table>
 
-        <div className="mt-2 border border-black p-2 text-[11px]">
-          <p className="mb-1 font-bold">รายการเครื่องซ่อม ({jobItems.length} เครื่อง)</p>
-          <table className="w-full border-collapse border border-black text-[10.5px]">
+        <div style={{ marginTop: 'var(--p-gap, 6px)' }}>
+          <p className="mb-1 text-[0.95em] font-bold">1. รายการเครื่องซ่อม ({jobItems.length} เครื่อง)</p>
+          <table className="w-full table-fixed border-collapse border border-black">
             <thead>
-              <tr className="bg-neutral-100">
-                <th className="w-10 border border-black px-1.5 py-1 text-center">ลำดับ</th>
-                <th className="border border-black px-1.5 py-1 text-left">ประเภทเครื่อง</th>
-                <th className="border border-black px-1.5 py-1 text-left">ยี่ห้อ / รุ่น</th>
-                <th className="border border-black px-1.5 py-1 text-left">หมายเลขเครื่อง (S/N)</th>
-                <th className="border border-black px-1.5 py-1 text-left">อาการเสียที่แจ้ง</th>
+              <tr className="bg-neutral-100 text-[0.9em]">
+                <th className="w-[8%] border border-black text-center" style={{ padding: 'var(--p-cell-y, 4px) 4px' }}>
+                  ลำดับ
+                </th>
+                <th className="w-[17%] border border-black text-left" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                  ประเภทเครื่อง
+                </th>
+                <th className="w-[22%] border border-black text-left" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                  ยี่ห้อ / รุ่น
+                </th>
+                <th className="w-[20%] border border-black text-left" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                  S/N
+                </th>
+                <th className="w-[33%] border border-black text-left" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                  อาการเสียที่แจ้ง
+                </th>
               </tr>
             </thead>
             <tbody>
               {jobItems.map((it, idx) => (
-                <tr key={it.id}>
-                  <td className="border border-black px-1.5 py-1 text-center">{idx + 1}</td>
-                  <td className="border border-black px-1.5 py-1">{it.machineType || '-'}</td>
-                  <td className="border border-black px-1.5 py-1">{formatBrandModel(it)}</td>
-                  <td className="border border-black px-1.5 py-1 font-ticket">
+                <tr key={it.id} className="break-inside-avoid">
+                  <td className="border border-black text-center" style={{ padding: 'var(--p-cell-y, 4px) 4px' }}>
+                    {idx + 1}
+                  </td>
+                  <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                    {it.machineType || '-'}
+                  </td>
+                  <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                    {formatBrandModel(it)}
+                  </td>
+                  <td className="break-all border border-black font-ticket" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
                     {it.serialNo && it.serialNo !== '-' ? it.serialNo : '-'}
                   </td>
-                  <td className="border border-black px-1.5 py-1">
+                  <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
                     <p>{it.symptom || '-'}</p>
-                    {it.details && <p className="text-[10px] text-neutral-600">รายละเอียด: {it.details}</p>}
+                    {it.details && <p className="text-[0.88em] text-neutral-700">รายละเอียด: {it.details}</p>}
                   </td>
                 </tr>
               ))}
@@ -1987,80 +2122,134 @@ function JobView({ job }: { job: RepairJob }) {
 
         {activePrintMode === 'QUOTE' ? (
           <>
-            <table className="mt-2 w-full border-collapse border border-black text-[11px]">
-              <thead>
-                <tr className="bg-neutral-100">
-                  <th className="border border-black px-2 py-1 text-left">รายการ</th>
-                  <th className="border border-black px-2 py-1 text-right">จำนวน</th>
-                  <th className="border border-black px-2 py-1 text-right">ราคา/หน่วย</th>
-                  <th className="border border-black px-2 py-1 text-right">รวมเงิน</th>
-                </tr>
-              </thead>
-              <tbody>
-                {quoteLines.map((l) => (
-                  <tr key={l.id}>
-                    <td className="border border-black px-2 py-1">{l.description || '-'}</td>
-                    <td className="border border-black px-2 py-1 text-right">
-                      {l.qty} {l.unit}
-                    </td>
-                    <td className="border border-black px-2 py-1 text-right">{fmtMoney(l.unitPrice)}</td>
-                    <td className="border border-black px-2 py-1 text-right">{fmtMoney(l.qty * l.unitPrice)}</td>
+            <div style={{ marginTop: 'var(--p-gap, 6px)' }}>
+              <p className="mb-1 text-[0.95em] font-bold">2. รายการประเมินราคาซ่อม</p>
+              <table className="w-full table-fixed border-collapse border border-black">
+                <thead>
+                  <tr className="bg-neutral-100 text-[0.9em]">
+                    <th className="w-[8%] border border-black text-center" style={{ padding: 'var(--p-cell-y, 4px) 4px' }}>
+                      ลำดับ
+                    </th>
+                    <th className="w-[44%] border border-black text-left" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                      รายการ
+                    </th>
+                    <th className="w-[14%] border border-black text-right" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                      จำนวน
+                    </th>
+                    <th className="w-[17%] border border-black text-right" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                      ราคา/หน่วย
+                    </th>
+                    <th className="w-[17%] border border-black text-right" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                      รวมเงิน
+                    </th>
                   </tr>
-                ))}
+                </thead>
+                <tbody>
+                  {quoteLines.map((l, idx) => (
+                    <tr key={l.id} className="break-inside-avoid">
+                      <td className="border border-black text-center" style={{ padding: 'var(--p-cell-y, 4px) 4px' }}>
+                        {idx + 1}
+                      </td>
+                      <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                        {l.description || '-'}
+                      </td>
+                      <td className="border border-black text-right" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                        {l.qty} {l.unit}
+                      </td>
+                      <td className="border border-black text-right" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                        {fmtMoney(l.unitPrice)}
+                      </td>
+                      <td className="border border-black text-right" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                        {fmtMoney(l.qty * l.unitPrice)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <table
+              className="w-full table-fixed border-collapse border border-black break-inside-avoid"
+              style={{ marginTop: 'var(--p-gap, 6px)' }}
+            >
+              <tbody>
+                <tr>
+                  <td
+                    className="w-[62%] whitespace-pre-line align-top text-[0.9em]"
+                    style={{ padding: 'var(--p-pad, 7px)' }}
+                  >
+                    <p className="mb-0.5 font-bold">เงื่อนไขใบเสนอราคา (ยืนราคา {quoteValidDays} วัน)</p>
+                    {quoteNote}
+                  </td>
+                  <td className="w-[38%] text-right align-top" style={{ padding: 'var(--p-pad, 7px)' }}>
+                    <p>รวมเป็นเงิน: {fmtMoney(quoteSubtotal)} บาท</p>
+                    {quoteVat && <p>ภาษีมูลค่าเพิ่ม 7%: {fmtMoney(quoteVatAmount)} บาท</p>}
+                    <p className="mt-1 border-t border-black pt-1 text-[1.05em] font-bold">
+                      ยอดสุทธิ: {fmtMoney(quoteGrandTotal)} บาท
+                    </p>
+                  </td>
+                </tr>
               </tbody>
             </table>
-            <div className="mt-2 flex justify-between gap-4 text-[11px]">
-              <div className="whitespace-pre-line text-neutral-700">
-                <p className="font-bold text-black">เงื่อนไข (ยืนราคา {quoteValidDays} วัน)</p>
-                {quoteNote}
-              </div>
-              <div className="min-w-48 text-right">
-                <p>รวมเป็นเงิน: {fmtMoney(quoteSubtotal)}</p>
-                {quoteVat && <p>VAT 7%: {fmtMoney(quoteVatAmount)}</p>}
-                <p className="border-t border-black pt-1 text-xs font-bold">
-                  ยอดสุทธิ: {fmtMoney(quoteGrandTotal)} บาท
-                </p>
-              </div>
-            </div>
           </>
         ) : (
           <>
-            <div className="mt-2 border border-black p-2 text-[11px]">
-              <p className="mb-1 font-bold">รายการอะไหล่ที่ใช้ / วัสดุอุปกรณ์</p>
-              <table className="w-full border-collapse border border-black text-[10.5px]">
+            <div style={{ marginTop: 'var(--p-gap, 6px)' }}>
+              <p className="mb-1 text-[0.95em] font-bold">2. รายการอะไหล่ที่ใช้ / วัสดุอุปกรณ์</p>
+              <table className="w-full table-fixed border-collapse border border-black">
                 <thead>
-                  <tr className="bg-neutral-100">
-                    <th className="w-10 border border-black px-1.5 py-1 text-center">ลำดับ</th>
-                    <th className="w-28 border border-black px-1.5 py-1 text-left">รหัสอะไหล่</th>
-                    <th className="border border-black px-1.5 py-1 text-left">รายการอะไหล่ / รายละเอียด</th>
-                    <th className="w-20 border border-black px-1.5 py-1 text-right">จำนวน</th>
-                    <th className="border border-black px-1.5 py-1 text-left">หมายเหตุ</th>
+                  <tr className="bg-neutral-100 text-[0.9em]">
+                    <th className="w-[8%] border border-black text-center" style={{ padding: 'var(--p-cell-y, 4px) 4px' }}>
+                      ลำดับ
+                    </th>
+                    <th className="w-[18%] border border-black text-left" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                      รหัสอะไหล่
+                    </th>
+                    <th className="w-[40%] border border-black text-left" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                      รายการอะไหล่ / รายละเอียด
+                    </th>
+                    <th className="w-[15%] border border-black text-right" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                      จำนวน
+                    </th>
+                    <th className="w-[19%] border border-black text-left" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                      หมายเหตุ
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
                   {(job.parts || []).map((p, idx) => {
                     const inv = inventory.find((x) => x.id === p.partId)
                     return (
-                      <tr key={`${p.partId}-${idx}`}>
-                        <td className="border border-black px-1.5 py-1 text-center">{idx + 1}</td>
-                        <td className="border border-black px-1.5 py-1 font-ticket">{inv?.code || '-'}</td>
-                        <td className="border border-black px-1.5 py-1">{inv?.name || 'อะไหล่'}</td>
-                        <td className="border border-black px-1.5 py-1 text-right">
+                      <tr key={`${p.partId}-${idx}`} className="break-inside-avoid">
+                        <td className="border border-black text-center" style={{ padding: 'var(--p-cell-y, 4px) 4px' }}>
+                          {idx + 1}
+                        </td>
+                        <td className="border border-black font-ticket" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                          {inv?.code || '-'}
+                        </td>
+                        <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                          {inv?.name || 'อะไหล่'}
+                        </td>
+                        <td className="border border-black text-right" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
                           {p.qty} {inv?.unit || 'ชิ้น'}
                         </td>
-                        <td className="border border-black px-1.5 py-1">เบิกจากระบบ</td>
+                        <td className="border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                          เบิกจากระบบ
+                        </td>
                       </tr>
                     )
                   })}
                   {Array.from({ length: Math.max(2, 5 - (job.parts || []).length) }).map((_, idx) => {
                     const rowNo = (job.parts || []).length + idx + 1
                     return (
-                      <tr key={`blank-part-${idx}`}>
-                        <td className="border border-black px-1.5 py-2 text-center">{rowNo}</td>
-                        <td className="border border-black px-1.5 py-2" />
-                        <td className="border border-black px-1.5 py-2" />
-                        <td className="border border-black px-1.5 py-2" />
-                        <td className="border border-black px-1.5 py-2" />
+                      <tr key={`blank-part-${idx}`} className="break-inside-avoid">
+                        <td className="border border-black text-center" style={{ padding: 'var(--p-line-pt, 11px) 4px' }}>
+                          {rowNo}
+                        </td>
+                        <td className="border border-black" />
+                        <td className="border border-black" />
+                        <td className="border border-black" />
+                        <td className="border border-black" />
                       </tr>
                     )
                   })}
@@ -2068,53 +2257,108 @@ function JobView({ job }: { job: RepairJob }) {
               </table>
             </div>
 
-            <div className="mt-2 border border-black p-2 text-[11px]">
-              <p className="font-bold">บันทึกผลการตรวจสอบและผลการซ่อม</p>
-              {jobItems.length > 1 ? (
-                <div className="mt-1 space-y-2">
-                  {jobItems.map((it, idx) => (
-                    <div key={it.id} className="border-t border-neutral-300 pt-1 first:border-t-0 first:pt-0">
-                      <p className="font-semibold">
-                        เครื่องที่ {idx + 1}/{jobItems.length} · {formatBrandModel(it)}
-                        {it.serialNo && it.serialNo !== '-' ? ` (S/N: ${it.serialNo})` : ''}
-                      </p>
-                      <p>ผลการตรวจสอบ: {it.diagnosis || '........................................................'}</p>
-                      <p>วิธีแก้ไข: {it.resolution || '........................................................'}</p>
-                      <p>ผลการซ่อม: {it.result || '........................................................'}</p>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <>
-                  <p className="mt-1">ผลการตรวจสอบ: {job.diagnosis || '........................................................'}</p>
-                  <p className="mt-1">วิธีแก้ไข: {job.resolution || '........................................................'}</p>
-                  <p className="mt-1">ผลการซ่อม: {job.result || '........................................................'}</p>
-                </>
-              )}
-              <div className="mt-1.5 flex flex-wrap gap-x-6 gap-y-1 border-t border-neutral-300 pt-1.5 text-[10px]">
-                <span>[ ] ซ่อมสำเร็จ / ทดสอบผ่าน</span>
-                <span>[ ] รออะไหล่เพิ่มเติม</span>
-                <span>[ ] ลูกค้าไม่อนุมัติซ่อม</span>
-                <span>[ ] รับประกันงานซ่อม 30 วัน</span>
-              </div>
+            <div style={{ marginTop: 'var(--p-gap, 6px)' }}>
+              <p className="mb-1 text-[0.95em] font-bold">3. บันทึกผลการตรวจสอบและผลการซ่อม</p>
+              <table className="w-full table-fixed border-collapse border border-black">
+                <tbody>
+                  {jobItems.length > 1 ? (
+                    jobItems.map((it, idx) => (
+                      <tr key={it.id} className="break-inside-avoid">
+                        <th
+                          className="w-[26%] border border-black bg-neutral-100 text-left align-top font-semibold"
+                          style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+                        >
+                          เครื่องที่ {idx + 1}/{jobItems.length}
+                          <div className="break-words text-[0.86em] font-normal text-neutral-700">
+                            {formatBrandModel(it)}
+                            {it.serialNo && it.serialNo !== '-' ? ` · S/N: ${it.serialNo}` : ''}
+                          </div>
+                        </th>
+                        <td className="w-[74%] break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                          <p>ผลการตรวจสอบ: {it.diagnosis || '________________________________________'}</p>
+                          <p className="mt-1">วิธีแก้ไข: {it.resolution || '________________________________________'}</p>
+                          <p className="mt-1">ผลการซ่อม: {it.result || '________________________________________'}</p>
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <>
+                      <tr className="break-inside-avoid">
+                        <th
+                          className="w-[22%] border border-black bg-neutral-100 text-left font-semibold"
+                          style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+                        >
+                          ผลการตรวจสอบ
+                        </th>
+                        <td className="w-[78%] break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                          {job.diagnosis || '____________________________________________________________'}
+                        </td>
+                      </tr>
+                      <tr className="break-inside-avoid">
+                        <th
+                          className="border border-black bg-neutral-100 text-left font-semibold"
+                          style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+                        >
+                          วิธีแก้ไข
+                        </th>
+                        <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                          {job.resolution || '____________________________________________________________'}
+                        </td>
+                      </tr>
+                      <tr className="break-inside-avoid">
+                        <th
+                          className="border border-black bg-neutral-100 text-left font-semibold"
+                          style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+                        >
+                          ผลการซ่อม
+                        </th>
+                        <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                          {job.result || '____________________________________________________________'}
+                        </td>
+                      </tr>
+                    </>
+                  )}
+                  <tr className="break-inside-avoid">
+                    <th
+                      className="border border-black bg-neutral-100 text-left font-semibold"
+                      style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+                    >
+                      สรุปสถานะ / ประกัน
+                    </th>
+                    <td className="border border-black text-[0.9em]" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
+                      <span className="mr-4">☐ ซ่อมสำเร็จ / ทดสอบผ่าน</span>
+                      <span className="mr-4">☐ รออะไหล่เพิ่มเติม</span>
+                      <span className="mr-4">☐ ลูกค้าไม่อนุมัติซ่อม</span>
+                      <span>☐ รับประกันงานซ่อม 30 วัน</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
           </>
         )}
 
-        <div className="mt-5 grid grid-cols-2 gap-8 text-center text-[11px]">
-          <div>
-            <div className="mx-auto w-48 border-b border-black pt-6" />
-            <p className="mt-1">ผู้รับมอบ / ช่างผู้ปฏิบัติงาน</p>
-            <p className="text-[10px] text-neutral-600">วันที่ ......./......./....... เวลา ............</p>
-          </div>
-          <div>
-            <div className="mx-auto w-48 border-b border-black pt-6" />
-            <p className="mt-1">
-              {activePrintMode === 'QUOTE' ? 'ผู้มีอำนาจอนุมัติ / ลูกค้า' : 'ผู้รับเครื่องคืน / ลูกค้า'}
-            </p>
-            <p className="text-[10px] text-neutral-600">วันที่ ......./......./....... เวลา ............</p>
-          </div>
-        </div>
+        <table
+          className="w-full table-fixed border-collapse border border-black text-center break-inside-avoid"
+          style={{ marginTop: 'var(--p-gap, 6px)' }}
+        >
+          <tbody>
+            <tr>
+              <td className="w-1/2 border border-black" style={{ padding: 'var(--p-pad, 7px)' }}>
+                <div className="mx-auto w-52 border-b border-black" style={{ paddingTop: 'var(--p-sig-gap, 22px)' }} />
+                <p className="mt-1 font-semibold">ผู้รับมอบ / ช่างผู้ปฏิบัติงาน</p>
+                <p className="text-[0.85em] text-neutral-700">วันที่ ......./......./....... เวลา ............</p>
+              </td>
+              <td className="w-1/2 border border-black" style={{ padding: 'var(--p-pad, 7px)' }}>
+                <div className="mx-auto w-52 border-b border-black" style={{ paddingTop: 'var(--p-sig-gap, 22px)' }} />
+                <p className="mt-1 font-semibold">
+                  {activePrintMode === 'QUOTE' ? 'ผู้มีอำนาจอนุมัติ / ลูกค้า' : 'ผู้รับเครื่องคืน / ลูกค้า'}
+                </p>
+                <p className="text-[0.85em] text-neutral-700">วันที่ ......./......./....... เวลา ............</p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
   )
