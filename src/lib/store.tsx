@@ -10,6 +10,7 @@ import {
   moveInventoryStock,
   reverseInventoryTransaction,
   saveInventoryItem,
+  saveApplianceModel,
   createStaffUser,
   updateStaffUser,
   deleteStaffUser,
@@ -18,6 +19,7 @@ import {
 } from "./data.functions";
 import { getPublicCompany, login, logout } from "./auth.functions";
 import type {
+  ApplianceModel,
   Company,
   InventoryItem,
   InventoryTx,
@@ -72,6 +74,7 @@ type AppStore = {
   jobs: RepairJob[];
   inventory: InventoryItem[];
   transactions: InventoryTx[];
+  applianceModels: ApplianceModel[];
   signIn: (username: string, password: string) => Promise<Result<Profile>>;
   signOut: () => Promise<void>;
   refresh: (options?: RefreshOptions) => Promise<boolean>;
@@ -84,6 +87,11 @@ type AppStore = {
   saveItem: (
     item: Omit<InventoryItem, "id"> & { id?: string },
   ) => Promise<Result>;
+  saveModel: (input: {
+    applianceType: string;
+    brand: string;
+    model: string;
+  }) => Promise<Result<ApplianceModel>>;
   createUser: (input: NewUserInput) => Promise<Result<Profile>>;
   updateUser: (
     id: string,
@@ -101,6 +109,14 @@ type AppStore = {
 
 const Ctx = React.createContext<AppStore | null>(null);
 const fail = (error: string) => ({ ok: false as const, error });
+
+function sortApplianceModels(list: ApplianceModel[]): ApplianceModel[] {
+  return [...list].sort((a, b) => {
+    const brandCmp = a.brand.localeCompare(b.brand, "th", { sensitivity: "base" });
+    if (brandCmp !== 0) return brandCmp;
+    return a.model.localeCompare(b.model, "th", { sensitivity: "base" });
+  });
+}
 
 function normalizeCompany(raw?: Partial<Company> | null): Company {
   const phones = raw?.phones ?? raw?.phone ?? "";
@@ -124,6 +140,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const [jobs, setJobs] = React.useState<RepairJob[]>([]);
   const [inventory, setInventory] = React.useState<InventoryItem[]>([]);
   const [transactions, setTransactions] = React.useState<InventoryTx[]>([]);
+  const [applianceModels, setApplianceModels] = React.useState<ApplianceModel[]>([]);
 
   const refresh = React.useCallback(async (options?: RefreshOptions): Promise<boolean> => {
     const silent = Boolean(options?.silent);
@@ -135,6 +152,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       setJobs(data.jobs);
       setInventory(data.inventory);
       setTransactions(data.transactions);
+      setApplianceModels(sortApplianceModels(data.applianceModels ?? []));
       setLoadError("");
       return true;
     } catch (error) {
@@ -182,6 +200,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     jobs,
     inventory,
     transactions,
+    applianceModels,
 
     async signIn(username, password) {
       try {
@@ -202,6 +221,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       setJobs([]);
       setInventory([]);
       setTransactions([]);
+      setApplianceModels([]);
     },
 
     refresh,
@@ -461,6 +481,32 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         console.error("[saveItem] error:", error);
         setInventory(oldInventory);
         const err = "บันทึกข้อมูลอะไหล่ไม่สำเร็จ";
+        toast.error(err);
+        return fail(err);
+      }
+    },
+
+    async saveModel(input) {
+      try {
+        const result = await saveApplianceModel({ data: input });
+        if (!result.ok) {
+          toast.error(result.error || "บันทึกรุ่นเครื่องไม่สำเร็จ");
+          return result;
+        }
+        const saved = result.value;
+        setApplianceModels((prev) => {
+          const exists = prev.some((m) => m.id === saved.id);
+          const next = exists
+            ? prev.map((m) => (m.id === saved.id ? saved : m))
+            : [...prev, saved];
+          return sortApplianceModels(next);
+        });
+        toast.success(`บันทึกรุ่น ${saved.brand} ${saved.model} เข้าระบบแล้ว`);
+        void refresh({ silent: true });
+        return result;
+      } catch (error) {
+        console.error("[saveModel] error:", error);
+        const err = "บันทึกรุ่นเครื่องไม่สำเร็จ กรุณาลองใหม่อีกครั้ง";
         toast.error(err);
         return fail(err);
       }
