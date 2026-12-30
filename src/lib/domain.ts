@@ -292,6 +292,9 @@ export interface Company {
   phone?: string
   phones: string
   taxId?: string | null
+  logoUrl?: string | null
+  logo_url?: string | null
+  logo?: string | null
 }
 
 export interface StatusMeta {
@@ -331,6 +334,12 @@ export function fmtDateTime(iso?: string | null): string {
   })
 }
 
+const REPAIR_DONE_RESULT_RE =
+  /สำเร็จ|เสร็จ|เรียบร้อย|ซ่อมแล้ว|เปลี่ยนอะไหล่แล้ว|ทดสอบผ่าน|ปรับจูน|ใช้งานได้ปกติ/i
+const NOT_APPROVED_RESULT_RE =
+  /ไม่อนุมัติ|ไม่ซ่อม|ปฏิเสธ|ไม่ประสงค์ซ่อม|ยกเลิกซ่อม|ซ่อมไม่ได้|ไม่คุ้มค่าซ่อม/i
+const NOT_APPROVED_NOTES_RE = /ไม่อนุมัติ|ไม่ซ่อม|ปฏิเสธ/i
+
 export function canEnterPendingReturn(
   job: Pick<
     Job,
@@ -345,14 +354,15 @@ export function canEnterPendingReturn(
 ): boolean {
   const repairDone = Boolean(
     (job.resolution && job.resolution.trim()) ||
-      (job.result && /สำเร็จ|เสร็จ|เรียบร้อย|ซ่อมแล้ว/i.test(job.result)) ||
+      (job.result && REPAIR_DONE_RESULT_RE.test(job.result)) ||
       job.returnReason === 'REPAIR_DONE' ||
       job.return_reason === 'REPAIR_DONE',
   )
   const customerRejected = Boolean(
     job.returnReason === 'NOT_APPROVED' ||
       job.return_reason === 'NOT_APPROVED' ||
-      (job.notes && /ไม่อนุมัติ|ไม่ซ่อม|ปฏิเสธ/i.test(job.notes)),
+      (job.result && NOT_APPROVED_RESULT_RE.test(job.result)) ||
+      (job.notes && NOT_APPROVED_NOTES_RE.test(job.notes)),
   )
   return repairDone || customerRejected
 }
@@ -394,7 +404,13 @@ export function allowedNextStatuses(currentStatus: JobStatus): JobStatus[] {
         'CANCELLED',
       ]
     case 'WAITING_APPROVAL':
-      return ['IN_PROGRESS', 'PENDING_RETURN', 'COMPLETED', 'CANCELLED']
+      return [
+        'IN_PROGRESS',
+        'WAITING_PARTS',
+        'PENDING_RETURN',
+        'COMPLETED',
+        'CANCELLED',
+      ]
     case 'PENDING_COMPLETION':
       return ['IN_PROGRESS', 'COMPLETED', 'CANCELLED']
     case 'PENDING_RETURN':
@@ -438,8 +454,8 @@ export function isOverdue(dueDate?: string, status?: JobStatus): boolean {
 }
 
 /**
-- 🟢 ฟังก์ชันเจเนอเรตเลขที่ใบงานซ่อม (Job No.)
-- โครงสร้าง: SS-YYMM-XXX (เช่น SS-6911-001)
+ * ฟังก์ชันเจเนอเรตเลขที่ใบงานซ่อม (Job No.)
+ * โครงสร้าง: SS-YYMM-XXX (เช่น SS-6911-001)
  */
 export function generateJobNo(existingJobs: Job[]): string {
   const now = new Date()
@@ -447,11 +463,18 @@ export function generateJobNo(existingJobs: Job[]): string {
   const yy = String(thYear).slice(-2)
   const mm = String(now.getMonth() + 1).padStart(2, '0')
 
-  const prefix = `SS-${yy}${mm}`
-  const countInMonth = existingJobs.filter(
-    (j) => j.jobNo && j.jobNo.startsWith(prefix),
-  ).length
-  const nextSeq = String(countInMonth + 1).padStart(3, '0')
+  const prefix = `SS-${yy}${mm}-`
+  let maxSeq = 0
+  for (const j of existingJobs) {
+    if (!j.jobNo || !j.jobNo.startsWith(prefix)) continue
+    const suffix = j.jobNo.slice(prefix.length)
+    if (!/^\d+$/.test(suffix)) continue
+    const seq = Number.parseInt(suffix, 10)
+    if (Number.isFinite(seq) && seq > maxSeq) {
+      maxSeq = seq
+    }
+  }
+  const nextSeq = String(maxSeq + 1).padStart(3, '0')
 
-  return `${prefix}-${nextSeq}`
+  return `${prefix}${nextSeq}`
 }
