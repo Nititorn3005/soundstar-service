@@ -3515,4 +3515,3 @@ function IssuePartDialog({ job, open, onOpenChange }: { job: RepairJob; open: bo
     </Dialog>
   )
 }
-```[cite: 2, 3]
