@@ -358,6 +358,10 @@ export const getAppData = createServerFn({ method: "GET" }).handler(
   },
 );
 
+const warrantyStatusSchema = z
+  .enum(["AUTO", "IN_WARRANTY", "OUT_OF_WARRANTY", "UNSPECIFIED"])
+  .nullish();
+
 const jobItemSchema = z.object({
   id: z.string().optional(),
   applianceType: z.string().trim().max(120).nullish(),
@@ -367,6 +371,7 @@ const jobItemSchema = z.object({
   serialNumber: z.string().max(120).nullish(),
   serialNo: z.string().max(120).nullish(),
   purchaseDate: z.string().nullish(),
+  warrantyStatus: warrantyStatusSchema,
   symptom: z.string().trim().max(2000).nullish(),
   details: z.string().max(5000).nullish(),
 });
@@ -569,8 +574,12 @@ export const updateRepairJob = createServerFn({ method: "POST" })
         data.patch.result === undefined &&
         data.patch.itemResults === undefined;
 
-      if (profile.role === "FRONT" && !isOnlyCustomerEdit)
+      if (
+        (profile.role === "FRONT" || profile.role === "RECEPTION") &&
+        !isOnlyCustomerEdit
+      ) {
         return fail("ไม่มีสิทธิ์แก้ไขผลการซ่อม");
+      }
       if (profile.role === "TECH" && current.technicianId !== profile.id)
         return fail("แก้ไขได้เฉพาะงานที่ได้รับมอบหมาย");
 
@@ -1051,10 +1060,14 @@ export const moveInventoryStock = createServerFn({ method: "POST" })
 
       if (newQty < 0) return fail("จำนวนอะไหล่คงเหลือไม่เพียงพอ");
 
-      await admin
+      const { error: stockUpdErr } = await admin
         .from("inventory_items")
         .update({ on_hand: newQty, updated_at: new Date().toISOString() })
         .eq("id", data.partId);
+      if (stockUpdErr) {
+        console.error("[moveInventoryStock] stock update error:", stockUpdErr);
+        return fail(stockUpdErr.message || dbError);
+      }
 
       const { data: tx, error: txError } = await admin
         .from("inventory_transactions")
