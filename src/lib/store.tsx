@@ -111,11 +111,13 @@ const Ctx = React.createContext<AppStore | null>(null);
 const fail = (error: string) => ({ ok: false as const, error });
 
 function sortApplianceModels(list: ApplianceModel[]): ApplianceModel[] {
-  return [...list].sort((a, b) => {
-    const brandCmp = a.brand.localeCompare(b.brand, "th", { sensitivity: "base" });
-    if (brandCmp !== 0) return brandCmp;
-    return a.model.localeCompare(b.model, "th", { sensitivity: "base" });
-  });
+  return [...list]
+    .filter((m) => m.isActive !== false)
+    .sort((a, b) => {
+      const brandCmp = a.brand.localeCompare(b.brand, "th", { sensitivity: "base" });
+      if (brandCmp !== 0) return brandCmp;
+      return a.model.localeCompare(b.model, "th", { sensitivity: "base" });
+    });
 }
 
 function normalizeCompany(raw?: Partial<Company> | null): Company {
@@ -142,10 +144,22 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const [transactions, setTransactions] = React.useState<InventoryTx[]>([]);
   const [applianceModels, setApplianceModels] = React.useState<ApplianceModel[]>([]);
 
+  const refreshSeqRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const refresh = React.useCallback(async (options?: RefreshOptions): Promise<boolean> => {
     const silent = Boolean(options?.silent);
+    const seq = ++refreshSeqRef.current;
     try {
       const data = await getAppData();
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return true;
       setCurrentUser(data.currentUser);
       setCompany(normalizeCompany(data.company));
       setProfiles(data.profiles);
@@ -157,14 +171,19 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       return true;
     } catch (error) {
       console.error("[store.refresh] error:", error);
+      if (!mountedRef.current || seq !== refreshSeqRef.current) return false;
       if (!silent) {
         const publicCompany = await getPublicCompany().catch(() => null);
-        if (publicCompany) setCompany(normalizeCompany(publicCompany));
+        if (publicCompany && mountedRef.current) {
+          setCompany(normalizeCompany(publicCompany));
+        }
         setLoadError("โหลดข้อมูลระบบไม่สำเร็จ กรุณาเข้าสู่ระบบอีกครั้ง");
       }
       return false;
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === refreshSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -178,7 +197,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     try {
       const result = await request();
       if (result.ok) {
-        void refresh({ silent: true });
+        await refresh({ silent: true });
       } else {
         toast.error(result.error || "ดำเนินการไม่สำเร็จ กรุณาลองใหม่อีกครั้ง");
       }
@@ -207,7 +226,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         const result = await login({ data: { username, password } });
         if (!result.ok) return result;
         setCurrentUser(result.value);
-        await refresh();
+        await refresh({ silent: true });
         return result;
       } catch {
         return fail("เข้าสู่ระบบไม่สำเร็จ กรุณาลองใหม่");
@@ -215,6 +234,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     },
 
     async signOut() {
+      refreshSeqRef.current += 1;
       await logout().catch(() => {});
       setCurrentUser(null);
       setProfiles([]);
@@ -222,6 +242,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       setInventory([]);
       setTransactions([]);
       setApplianceModels([]);
+      setLoadError("");
     },
 
     refresh,
@@ -285,7 +306,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           return result;
         }
         toast.success("บันทึกผลเรียบร้อยแล้ว");
-        void refresh({ silent: true });
+        await refresh({ silent: true });
         return result;
       } catch (error) {
         console.error("[updateJob] error:", error);
@@ -349,7 +370,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        void refresh({ silent: true });
+        await refresh({ silent: true });
         return result;
       } catch (error) {
         console.error("[changeStatus] error:", error);
@@ -376,7 +397,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           toast.error(result.error || "มอบหมายช่างไม่สำเร็จ");
           return result;
         }
-        void refresh({ silent: true });
+        await refresh({ silent: true });
         return result;
       } catch (error) {
         console.error("[assignTechnician] error:", error);
@@ -445,7 +466,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        void refresh({ silent: true });
+        await refresh({ silent: true });
         return result;
       } catch (error) {
         console.error("[moveStock] error:", error);
@@ -475,7 +496,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           toast.error(result.error || "บันทึกข้อมูลอะไหล่ไม่สำเร็จ");
           return result;
         }
-        void refresh({ silent: true });
+        await refresh({ silent: true });
         return result;
       } catch (error) {
         console.error("[saveItem] error:", error);
@@ -502,7 +523,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           return sortApplianceModels(next);
         });
         toast.success(`บันทึกรุ่น ${saved.brand} ${saved.model} เข้าระบบแล้ว`);
-        void refresh({ silent: true });
+        await refresh({ silent: true });
         return result;
       } catch (error) {
         console.error("[saveModel] error:", error);
@@ -526,7 +547,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           toast.error(result.error || "อัปเดตผู้ใช้งานไม่สำเร็จ");
           return result;
         }
-        void refresh({ silent: true });
+        await refresh({ silent: true });
         return result;
       } catch (error) {
         console.error("[updateUser] error:", error);
@@ -547,7 +568,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           toast.error(result.error || "ลบผู้ใช้งานไม่สำเร็จ");
           return result;
         }
-        void refresh({ silent: true });
+        await refresh({ silent: true });
         return result;
       } catch (error) {
         console.error("[deleteUser] error:", error);
@@ -575,7 +596,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           toast.error(result.error || "บันทึกข้อมูลบริษัทไม่สำเร็จ");
           return result;
         }
-        void refresh({ silent: true });
+        await refresh({ silent: true });
         return result;
       } catch (error) {
         console.error("[updateCompany] error:", error);
