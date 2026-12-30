@@ -730,9 +730,25 @@ function JobView({ job }: { job: RepairJob }) {
   const primaryNextStatus = React.useMemo<JobStatus | null>(() => {
     if (next.length === 0) return null
     if (inPendingReturn) return 'COMPLETED'
-    if (job.status === 'WAITING_APPROVAL' && next.includes('IN_PROGRESS')) return 'IN_PROGRESS'
-    const nonCancel = next.filter((s) => s !== 'CANCELLED')
-    return nonCancel[0] ?? next[0]
+
+    const priorityByStatus: Partial<Record<JobStatus, JobStatus[]>> = {
+      WAITING_APPROVAL: ['IN_PROGRESS', 'WAITING_PARTS', 'PENDING_RETURN', 'COMPLETED'],
+      IN_PROGRESS: ['WAITING_PARTS', 'PENDING_RETURN', 'COMPLETED', 'WAITING_APPROVAL'],
+      WAITING_PARTS: ['IN_PROGRESS', 'PENDING_RETURN', 'COMPLETED'],
+      SCHEDULED: ['IN_PROGRESS', 'WAITING_PARTS', 'PENDING_RETURN', 'COMPLETED'],
+      ASSIGNED: ['SCHEDULED', 'IN_PROGRESS', 'PENDING_RETURN'],
+      WAITING_ASSIGN: ['ASSIGNED', 'SCHEDULED', 'IN_PROGRESS'],
+    }
+
+    const order = priorityByStatus[job.status as JobStatus]
+    if (order) {
+      for (const candidate of order) {
+        if (next.includes(candidate)) return candidate
+      }
+    }
+
+    const nonCancel = next.filter((s) => s !== 'CANCELLED' && s !== 'SCHEDULED')
+    return nonCancel[0] ?? next.find((s) => s !== 'CANCELLED') ?? next[0]
   }, [next, job.status, inPendingReturn])
 
   const secondaryNextStatuses = React.useMemo<JobStatus[]>(() => {
@@ -740,10 +756,22 @@ function JobView({ job }: { job: RepairJob }) {
     return next.filter((s) => s !== primaryNextStatus)
   }, [next, primaryNextStatus])
 
-  const normalSecondaryStatuses = React.useMemo(
-    () => secondaryNextStatuses.filter((s) => s !== 'CANCELLED'),
-    [secondaryNextStatuses],
-  )
+  const normalSecondaryStatuses = React.useMemo(() => {
+    const filtered = secondaryNextStatuses.filter((s) => {
+      if (s === 'CANCELLED') return false
+      if (job.status === 'IN_PROGRESS' && s === 'SCHEDULED') return false
+      return true
+    })
+    const rank: Partial<Record<JobStatus, number>> = {
+      WAITING_PARTS: 1,
+      WAITING_APPROVAL: 2,
+      PENDING_RETURN: 3,
+      COMPLETED: 4,
+      IN_PROGRESS: 5,
+      SCHEDULED: 6,
+    }
+    return [...filtered].sort((a, b) => (rank[a] ?? 99) - (rank[b] ?? 99))
+  }, [secondaryNextStatuses, job.status])
   const riskySecondaryStatuses = React.useMemo(
     () => secondaryNextStatuses.filter((s) => s === 'CANCELLED'),
     [secondaryNextStatuses],
