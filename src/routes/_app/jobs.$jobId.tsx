@@ -43,6 +43,7 @@ import { Textarea } from '@/components/ui/textarea'
 import {
   FIELD_VISIT_STATUS_LABEL,
   FIELD_VISIT_STATUS_TONE,
+  MACHINE_TYPES,
   RETURN_REASON_LABEL,
   STATUS_LABEL,
   URGENCY_LABEL,
@@ -85,7 +86,6 @@ const CALL_LOG_TEMPLATES = [
   'โทรแจ้งซ่อมเสร็จเรียบร้อย / นัดส่งมอบคืน',
 ]
 
-const UNKNOWN_VALUE = '__UNKNOWN__'
 const WARRANTY_DAYS = 30
 const REVERT_FALLBACK_CANDIDATES: JobStatus[] = [
   'IN_PROGRESS',
@@ -212,8 +212,8 @@ function detectReturnReason(job: RepairJob): ReturnReason {
         .map((h) => `${h.note ?? ''} ${(h as { reason?: string }).reason ?? ''}`)
         .join(' ')
     : ''
-  const combined = `${latestHistoryText} ${job.notes ?? ''}`
-  if (/ไม่อนุมัติ|ไม่ซ่อม|ปฏิเสธ/i.test(combined)) return 'NOT_APPROVED'
+  const combined = `${latestHistoryText} ${job.result ?? ''} ${job.notes ?? ''}`
+  if (/ไม่อนุมัติ|ไม่ซ่อม|ปฏิเสธ|ไม่ประสงค์ซ่อม|ยกเลิกซ่อม|ซ่อมไม่ได้|ไม่คุ้มค่าซ่อม/i.test(combined)) return 'NOT_APPROVED'
   return 'REPAIR_DONE'
 }
 
@@ -409,43 +409,6 @@ function toLocalDateTimeInput(iso?: string | null): string {
   if (Number.isNaN(d.getTime())) return ''
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
-function parseThaiAddress(rawAddress?: string) {
-  let rawAddr = rawAddress || ''
-  let zipcode = ''
-  let province = UNKNOWN_VALUE
-  let amphoe = UNKNOWN_VALUE
-  let district = UNKNOWN_VALUE
-
-  const zipMatch = rawAddr.match(/\b(\d{5})\b/)
-  if (zipMatch) {
-    zipcode = zipMatch[1]
-    rawAddr = rawAddr.replace(zipMatch[0], '').trim()
-  }
-
-  const provMatch = rawAddr.match(/(?:จ\.|จังหวัด)\s*([^\s]+)/)
-  if (provMatch) {
-    province = provMatch[1]
-    rawAddr = rawAddr.replace(provMatch[0], '').trim()
-  } else if (rawAddr.includes('กรุงเทพมหานคร')) {
-    province = 'กรุงเทพมหานคร'
-    rawAddr = rawAddr.replace('กรุงเทพมหานคร', '').trim()
-  }
-
-  const ampMatch = rawAddr.match(/(?:อ\.|อำเภอ|เขต)\s*([^\s]+)/)
-  if (ampMatch) {
-    amphoe = ampMatch[1]
-    rawAddr = rawAddr.replace(ampMatch[0], '').trim()
-  }
-
-  const distMatch = rawAddr.match(/(?:ต\.|ตำบล|แขวง)\s*([^\s]+)/)
-  if (distMatch) {
-    district = distMatch[1]
-    rawAddr = rawAddr.replace(distMatch[0], '').trim()
-  }
-
-  return { addressDetail: rawAddr.trim(), province, amphoe, district, zipcode }
 }
 
 function fmtMoney(n: number): string {
@@ -673,8 +636,9 @@ function JobView({ job }: { job: RepairJob }) {
     return Array.from(list)
   }, [baseNext, job.status])
 
+  const isFrontDesk = role === 'FRONT' || role === 'RECEPTION'
   const canWork = role === 'ADMIN' || (role === 'TECH' && job.technicianId === currentUser!.id)
-  const canEditCustomer = role === 'ADMIN' || role === 'FRONT'
+  const canEditCustomer = role === 'ADMIN' || isFrontDesk
   const closed = job.status === 'COMPLETED' || job.status === 'CANCELLED'
   const inPendingReturn = isPendingReturn(job.status)
   const pendingCompletionApproval = hasPendingCompletionRequest(job)
@@ -725,7 +689,7 @@ function JobView({ job }: { job: RepairJob }) {
     job.status !== 'CANCELLED' &&
     (inPendingReturn
       ? canRevertFromPendingReturn(role)
-      : canRevertFromCompleted || (!closed && (canWork || role === 'FRONT')))
+      : canRevertFromCompleted || (!closed && (canWork || isFrontDesk)))
 
   const primaryNextStatus = React.useMemo<JobStatus | null>(() => {
     if (next.length === 0) return null
@@ -1007,7 +971,7 @@ function JobView({ job }: { job: RepairJob }) {
     const origin =
       typeof window !== 'undefined'
         ? window.location.origin
-        : 'https://soundstar-service-01.netlify.app'
+        : 'https://soundstar-service-02.netlify.app'
     const jobUrl = `${origin}/jobs/${job.id}`
     const apptText = apptAt ? fmtDateTime(apptAt) : 'ยังไม่ระบุนัด'
     const returnText = returnApptAt ? fmtDateTime(returnApptAt) : null
@@ -1261,7 +1225,7 @@ function JobView({ job }: { job: RepairJob }) {
           </div>
 
           <div className="no-print mt-4 flex flex-wrap items-center gap-2">
-            {primaryNextStatus && (canWork || role === 'FRONT') ? (
+            {primaryNextStatus && (canWork || isFrontDesk) ? (
               <div className="relative inline-flex items-center">
                 <Button
                   type="button"
@@ -1309,7 +1273,7 @@ function JobView({ job }: { job: RepairJob }) {
                           role="menu"
                           className={cn(
                             'z-50 border border-border bg-popover p-2 text-popover-foreground shadow-xl',
-                            'fixed inset-x-0 bottom-0 rounded-t-2xl sm:static sm:inset-auto sm:mt-1.5 sm:w-72 sm:rounded-xl sm:p-1.5 sm:shadow-lg sm:absolute sm:left-0 sm:top-full',
+                            'fixed inset-x-0 bottom-0 rounded-t-2xl sm:absolute sm:inset-auto sm:left-0 sm:top-full sm:mt-1.5 sm:w-72 sm:rounded-xl sm:p-1.5 sm:shadow-lg',
                           )}
                         >
                           <div className="mb-1 flex items-center justify-between px-2 py-1 sm:px-2.5">
@@ -2454,7 +2418,7 @@ function EditItemsDialog({
       ...prev,
       {
         id: `${job.id}-item-${Date.now()}`,
-        machineType: prev[0]?.machineType || 'เครื่องซักผ้า',
+        machineType: prev[0]?.machineType || MACHINE_TYPES[0],
         brand: '',
         model: '',
         serialNo: '',
@@ -2893,7 +2857,7 @@ function RevertPendingReturnDialog({
   )
 }
 
-function Item({ label, value, wide }: { label: string; value?: React.ReactNode; wide?: boolean }) {
+function Item({ label, value, wide }: { label: React.ReactNode; value?: React.ReactNode; wide?: boolean }) {
   return (
     <div className={cn(wide && 'sm:col-span-2')}>
       <dt className="text-xs text-muted-foreground">{label}</dt>
@@ -2905,9 +2869,17 @@ function Item({ label, value, wide }: { label: string; value?: React.ReactNode; 
 function CallLogDialog({ job, open, onOpenChange }: { job: RepairJob; open: boolean; onOpenChange: (v: boolean) => void }) {
   const { changeStatus } = useAppStore()
   const [callNote, setCallNote] = React.useState('')
+  const [submitting, setSubmitting] = React.useState(false)
+
+  React.useEffect(() => {
+    if (open) {
+      setCallNote('')
+      setSubmitting(false)
+    }
+  }, [open])
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(v) => !submitting && onOpenChange(v)}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>บันทึกการโทรติดตามลูกค้า</DialogTitle>
@@ -2919,19 +2891,25 @@ function CallLogDialog({ job, open, onOpenChange }: { job: RepairJob; open: bool
           className="grid gap-3"
           onSubmit={async (e) => {
             e.preventDefault()
+            if (submitting) return
             const trimmed = callNote.trim()
             if (!trimmed) {
               toast.error('กรุณาระบุรายละเอียดผลการโทรติดต่อ')
               return
             }
-            const res = await changeStatus(job.id, job.status as DomainJobStatus, `📞 ${trimmed}`)
-            if (!res.ok) {
-              toast.error(res.error)
-              return
+            setSubmitting(true)
+            try {
+              const res = await changeStatus(job.id, job.status as DomainJobStatus, `📞 ${trimmed}`)
+              if (!res.ok) {
+                toast.error(res.error)
+                return
+              }
+              toast.success('บันทึกประวัติการโทรเรียบร้อยแล้ว')
+              setCallNote('')
+              onOpenChange(false)
+            } finally {
+              setSubmitting(false)
             }
-            toast.success('บันทึกประวัติการโทรเรียบร้อยแล้ว')
-            setCallNote('')
-            onOpenChange(false)
           }}
         >
           <div className="flex flex-wrap gap-1.5">
@@ -2939,6 +2917,7 @@ function CallLogDialog({ job, open, onOpenChange }: { job: RepairJob; open: bool
               <button
                 key={tpl}
                 type="button"
+                disabled={submitting}
                 onClick={() => setCallNote(tpl)}
                 className={cn(
                   'rounded-full border px-2.5 py-1 text-[11px]',
@@ -2950,11 +2929,18 @@ function CallLogDialog({ job, open, onOpenChange }: { job: RepairJob; open: bool
             ))}
           </div>
           <Field label="รายละเอียดผลการโทร" htmlFor="call-log-note" required>
-            <Textarea id="call-log-note" rows={3} value={callNote} onChange={(e) => setCallNote(e.target.value)} required />
+            <Textarea
+              id="call-log-note"
+              rows={3}
+              value={callNote}
+              onChange={(e) => setCallNote(e.target.value)}
+              disabled={submitting}
+              required
+            />
           </Field>
           <DialogFooter>
-            <Button type="submit" size="lg">
-              <PhoneCall className="mr-1.5 size-4" /> บันทึกประวัติการโทร
+            <Button type="submit" size="lg" disabled={submitting}>
+              <PhoneCall className="mr-1.5 size-4" /> {submitting ? 'กำลังบันทึก...' : 'บันทึกประวัติการโทร'}
             </Button>
           </DialogFooter>
         </form>
@@ -3171,23 +3157,25 @@ function AssignPanel({ job }: { job: RepairJob }) {
 function EditCustomerDialog({ job, open, onOpenChange }: { job: RepairJob; open: boolean; onOpenChange: (v: boolean) => void }) {
   const { updateJob } = useAppStore()
   const [saving, setSaving] = React.useState(false)
-  const parsed = React.useMemo(() => parseThaiAddress((job as RepairJob & { address?: string }).address), [job])
-  const [addressDetail, setAddressDetail] = React.useState(parsed.addressDetail)
+  const [addressDetail, setAddressDetail] = React.useState(
+    () => (job as RepairJob & { address?: string }).address || '',
+  )
   const [appointmentInput, setAppointmentInput] = React.useState('')
   const [returnAppointmentInput, setReturnAppointmentInput] = React.useState('')
   const [returnNoteInput, setReturnNoteInput] = React.useState('')
 
   React.useEffect(() => {
     if (open) {
-      setAddressDetail(parseThaiAddress((job as RepairJob & { address?: string }).address).addressDetail)
+      setAddressDetail((job as RepairJob & { address?: string }).address || '')
       setAppointmentInput(toLocalDateTimeInput((job as RepairJob & { appointmentAt?: string | null }).appointmentAt))
       setReturnAppointmentInput(toLocalDateTimeInput(getReturnAppointmentAt(job)))
       setReturnNoteInput(getReturnAppointmentNote(job) ?? '')
+      setSaving(false)
     }
   }, [open, job])
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(v) => !saving && onOpenChange(v)}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>
@@ -3308,6 +3296,12 @@ function CompleteJobDialog({
   const isAdmin = currentUser?.role === 'ADMIN'
   const inPendingReturn = isPendingReturn(job.status)
 
+  React.useEffect(() => {
+    if (open) {
+      setCloseNote('')
+    }
+  }, [open])
+
   return (
     <Dialog open={open} onOpenChange={(v) => !isClosing && onOpenChange(v)}>
       <DialogContent className="max-w-md">
@@ -3403,8 +3397,15 @@ function CancelJobDialog({ job, open, onOpenChange }: { job: RepairJob; open: bo
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
 
+  React.useEffect(() => {
+    if (open) {
+      setReason('')
+      setSubmitting(false)
+    }
+  }, [open])
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(v) => !submitting && onOpenChange(v)}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>
@@ -3438,7 +3439,7 @@ function CancelJobDialog({ job, open, onOpenChange }: { job: RepairJob; open: bo
             <Textarea id="cancel-reason" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} required />
           </Field>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="outline" disabled={submitting} onClick={() => onOpenChange(false)}>
               ปิด
             </Button>
             <Button type="submit" variant="destructive" disabled={submitting}>
@@ -3454,9 +3455,20 @@ function CancelJobDialog({ job, open, onOpenChange }: { job: RepairJob; open: bo
 function IssuePartDialog({ job, open, onOpenChange }: { job: RepairJob; open: boolean; onOpenChange: (v: boolean) => void }) {
   const { inventory, moveStock } = useAppStore()
   const [partId, setPartId] = React.useState('')
+  const [qty, setQty] = React.useState(1)
+  const [submitting, setSubmitting] = React.useState(false)
   const item = inventory.find((i) => i.id === partId)
+
+  React.useEffect(() => {
+    if (open) {
+      setPartId('')
+      setQty(1)
+      setSubmitting(false)
+    }
+  }, [open])
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(v) => !submitting && onOpenChange(v)}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>
@@ -3467,15 +3479,21 @@ function IssuePartDialog({ job, open, onOpenChange }: { job: RepairJob; open: bo
           className="grid gap-4"
           onSubmit={async (e) => {
             e.preventDefault()
-            const qty = Number(new FormData(e.currentTarget).get('qty'))
-            const res = await moveStock({ partId, type: 'OUT', qty, jobId: job.id })
-            if (!res.ok) {
-              toast.error(res.error)
-              return
+            if (submitting || !partId) return
+            setSubmitting(true)
+            try {
+              const res = await moveStock({ partId, type: 'OUT', qty, jobId: job.id })
+              if (!res.ok) {
+                toast.error(res.error)
+                return
+              }
+              toast.success(`เบิก ${item?.name} × ${qty} แล้ว`)
+              setPartId('')
+              setQty(1)
+              onOpenChange(false)
+            } finally {
+              setSubmitting(false)
             }
-            toast.success(`เบิก ${item?.name} × ${qty} แล้ว`)
-            setPartId('')
-            onOpenChange(false)
           }}
         >
           <Field label="อะไหล่" htmlFor="issue-part">
@@ -3483,12 +3501,16 @@ function IssuePartDialog({ job, open, onOpenChange }: { job: RepairJob; open: bo
               id="issue-part"
               className="native-select"
               value={partId}
-              onChange={(e) => setPartId(e.target.value)}
+              onChange={(e) => {
+                setPartId(e.target.value)
+                setQty(1)
+              }}
+              disabled={submitting}
               required
             >
               <option value="">— เลือกอะไหล่ —</option>
               {inventory.map((i) => (
-                <option key={i.id} value={i.id} disabled={(i.onHand ?? i.qty) === 0}>
+                <option key={i.id} value={i.id} disabled={(i.onHand ?? i.qty) <= 0}>
                   {i.code} · {i.name} (คงเหลือ {i.onHand ?? i.qty})
                 </option>
               ))}
@@ -3501,13 +3523,15 @@ function IssuePartDialog({ job, open, onOpenChange }: { job: RepairJob; open: bo
               type="number"
               min={1}
               max={item?.onHand ?? item?.qty}
-              defaultValue={1}
+              value={qty}
+              onChange={(e) => setQty(Number(e.target.value) || 1)}
+              disabled={submitting}
               required
             />
           </Field>
           <DialogFooter>
-            <Button type="submit" size="lg" disabled={!partId}>
-              ยืนยันการเบิก
+            <Button type="submit" size="lg" disabled={!partId || submitting}>
+              {submitting ? 'กำลังเบิก...' : 'ยืนยันการเบิก'}
             </Button>
           </DialogFooter>
         </form>
