@@ -146,6 +146,15 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
   const refreshSeqRef = React.useRef(0);
   const mountedRef = React.useRef(true);
+  const stateRef = React.useRef({
+    currentUser,
+    company,
+    profiles,
+    jobs,
+    inventory,
+  });
+
+  stateRef.current = { currentUser, company, profiles, jobs, inventory };
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -252,7 +261,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     },
 
     async updateJob(id, patch) {
-      const oldJobs = [...jobs];
+      const oldJobs = stateRef.current.jobs;
       const now = new Date().toISOString();
       const normalizedPatch: JobCompletionPatch & Record<string, unknown> = {
         ...patch,
@@ -291,10 +300,11 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      const nextJobs = jobs.map((j) =>
-        j.id === id ? { ...j, ...normalizedPatch, updatedAt: now } : j,
-      ) as RepairJob[];
-      setJobs(nextJobs);
+      setJobs((prev) =>
+        prev.map((j) =>
+          j.id === id ? ({ ...j, ...normalizedPatch, updatedAt: now } as RepairJob) : j,
+        ),
+      );
 
       try {
         const result = await updateRepairJob({
@@ -318,35 +328,36 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     },
 
     async changeStatus(id, to, note) {
-      const oldJobs = [...jobs];
-      const targetJob = jobs.find((j) => j.id === id);
+      const oldJobs = stateRef.current.jobs;
+      const targetJob = oldJobs.find((j) => j.id === id);
+      const actorId = stateRef.current.currentUser?.id ?? "";
       const now = new Date().toISOString();
 
-      const nextJobs = jobs.map((job) => {
-        if (job.id !== id) return job;
-        const currentHistory = Array.isArray(job.history) ? job.history : [];
-        const newHistoryItem = {
-          id: crypto.randomUUID(),
-          from: job.status,
-          to,
-          at: now,
-          by: currentUser?.id ?? "",
-          note: note ? note.trim() : null,
-        };
-        const completionPatch =
-          to === "COMPLETED"
-            ? { completionRequestedAt: null, completion_requested_at: null }
-            : {};
-        return {
-          ...job,
-          ...completionPatch,
-          status: to,
-          history: [...currentHistory, newHistoryItem],
-          updatedAt: now,
-        };
-      }) as RepairJob[];
-
-      setJobs(nextJobs);
+      setJobs((prev) =>
+        prev.map((job) => {
+          if (job.id !== id) return job;
+          const currentHistory = Array.isArray(job.history) ? job.history : [];
+          const newHistoryItem = {
+            id: crypto.randomUUID(),
+            from: job.status,
+            to,
+            at: now,
+            by: actorId,
+            note: note ? note.trim() : null,
+          };
+          const completionPatch =
+            to === "COMPLETED"
+              ? { completionRequestedAt: null, completion_requested_at: null }
+              : {};
+          return {
+            ...job,
+            ...completionPatch,
+            status: to,
+            history: [...currentHistory, newHistoryItem],
+            updatedAt: now,
+          } as RepairJob;
+        }),
+      );
 
       try {
         const result = await changeRepairJobStatus({ data: { id, to, note } });
@@ -358,9 +369,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
         if (to === "COMPLETED" && targetJob) {
           if (targetJob.parts && targetJob.parts.length > 0) {
+            const invList = stateRef.current.inventory;
             const summary = targetJob.parts
               .map((p) => {
-                const inv = inventory.find((x) => x.id === p.partId);
+                const inv = invList.find((x) => x.id === p.partId);
                 return `${inv?.name || "อะไหล่"} ×${p.qty}`;
               })
               .join(", ");
@@ -382,13 +394,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     },
 
     async assignTechnician(id, technicianId) {
-      const oldJobs = [...jobs];
+      const oldJobs = stateRef.current.jobs;
 
-      const nextJobs = jobs.map((j) =>
-        j.id === id ? { ...j, technicianId, updatedAt: new Date().toISOString() } : j,
-      ) as RepairJob[];
-
-      setJobs(nextJobs);
+      setJobs((prev) =>
+        prev.map((j) =>
+          j.id === id ? ({ ...j, technicianId, updatedAt: new Date().toISOString() } as RepairJob) : j,
+        ),
+      );
 
       try {
         const result = await assignRepairTechnician({ data: { id, technicianId } });
@@ -409,39 +421,43 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     },
 
     async moveStock(input) {
-      const oldInventory = [...inventory];
-      const oldJobs = [...jobs];
-      const targetItem = inventory.find((item) => item.id === input.partId);
+      const oldInventory = stateRef.current.inventory;
+      const oldJobs = stateRef.current.jobs;
+      const targetItem = oldInventory.find((item) => item.id === input.partId);
+      const actorId = stateRef.current.currentUser?.id ?? "";
       const now = new Date().toISOString();
 
-      const nextInventory = inventory.map((item) => {
-        if (item.id !== input.partId) return item;
-        const current = item.onHand ?? item.qty ?? 0;
-        const delta = input.type === "IN" ? input.qty : input.type === "OUT" ? -input.qty : 0;
-        const nextQty = Math.max(0, current + delta);
-        return { ...item, onHand: nextQty, qty: nextQty };
-      }) as InventoryItem[];
-
-      setInventory(nextInventory);
+      setInventory((prev) =>
+        prev.map((item) => {
+          if (item.id !== input.partId) return item;
+          const current = item.onHand ?? item.qty ?? 0;
+          const nextQty =
+            input.type === "ADJUST"
+              ? Math.max(0, input.qty)
+              : Math.max(0, current + (input.type === "IN" ? input.qty : -input.qty));
+          return { ...item, onHand: nextQty, qty: nextQty } as InventoryItem;
+        }),
+      );
 
       if (input.jobId) {
-        const nextJobs = jobs.map((job) => {
-          if (job.id !== input.jobId) return job;
-          const currentParts = Array.isArray(job.parts) ? [...job.parts] : [];
-          if (input.type === "OUT") {
-            currentParts.push({
-              partId: input.partId,
-              qty: input.qty,
-              at: now,
-              by: currentUser?.id ?? "",
-            });
-          } else if (input.type === "IN") {
-            const idx = currentParts.findIndex((p) => p.partId === input.partId && p.qty === input.qty);
-            if (idx !== -1) currentParts.splice(idx, 1);
-          }
-          return { ...job, parts: currentParts, updatedAt: now };
-        }) as RepairJob[];
-        setJobs(nextJobs);
+        setJobs((prev) =>
+          prev.map((job) => {
+            if (job.id !== input.jobId) return job;
+            const currentParts = Array.isArray(job.parts) ? [...job.parts] : [];
+            if (input.type === "OUT") {
+              currentParts.push({
+                partId: input.partId,
+                qty: input.qty,
+                at: now,
+                by: actorId,
+              });
+            } else if (input.type === "IN") {
+              const idx = currentParts.findIndex((p) => p.partId === input.partId && p.qty === input.qty);
+              if (idx !== -1) currentParts.splice(idx, 1);
+            }
+            return { ...job, parts: currentParts, updatedAt: now } as RepairJob;
+          }),
+        );
       }
 
       try {
@@ -457,6 +473,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           const threshold =
             (targetItem as InventoryItem & { minStock?: number; reorderPoint?: number }).minStock ??
             (targetItem as InventoryItem & { minStock?: number; reorderPoint?: number }).reorderPoint ??
+            targetItem.minQty ??
             2;
           const remaining = result.value.balanceAfter;
           if (remaining === 0) {
@@ -485,9 +502,11 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     },
 
     async saveItem(item) {
-      const oldInventory = [...inventory];
+      const oldInventory = stateRef.current.inventory;
       if (item.id) {
-        setInventory(inventory.map((x) => (x.id === item.id ? { ...x, ...item } : x)) as InventoryItem[]);
+        setInventory((prev) =>
+          prev.map((x) => (x.id === item.id ? ({ ...x, ...item } as InventoryItem) : x)),
+        );
       }
       try {
         const result = await saveInventoryItem({ data: item });
@@ -538,8 +557,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     },
 
     async updateUser(id, patch) {
-      const oldProfiles = [...profiles];
-      setProfiles(profiles.map((p) => (p.id === id ? { ...p, ...patch } : p)) as Profile[]);
+      const oldProfiles = stateRef.current.profiles;
+      setProfiles((prev) =>
+        prev.map((p) => (p.id === id ? ({ ...p, ...patch } as Profile) : p)),
+      );
       try {
         const result = await updateStaffUser({ data: { id, patch } });
         if (!result.ok) {
@@ -559,8 +580,8 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     },
 
     async deleteUser(id) {
-      const oldProfiles = [...profiles];
-      setProfiles(profiles.filter((p) => p.id !== id));
+      const oldProfiles = stateRef.current.profiles;
+      setProfiles((prev) => prev.filter((p) => p.id !== id));
       try {
         const result = await deleteStaffUser({ data: { id } });
         if (!result.ok) {
@@ -586,11 +607,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     },
 
     async updateCompany(c) {
-      const oldCompany = { ...company };
+      const oldCompany = stateRef.current.company;
       const normalized = normalizeCompany(c);
       setCompany(normalized);
       try {
-        const result = await saveCompany({ data: { ...normalized, id: company.id } });
+        const result = await saveCompany({
+          data: { ...normalized, id: oldCompany.id },
+        });
         if (!result.ok) {
           setCompany(oldCompany);
           toast.error(result.error || "บันทึกข้อมูลบริษัทไม่สำเร็จ");
@@ -608,7 +631,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     },
 
     profileName(id) {
-      return profiles.find((p) => p.id === id)?.fullName ?? "—";
+      return stateRef.current.profiles.find((p) => p.id === id)?.fullName ?? "—";
     },
   };
 
