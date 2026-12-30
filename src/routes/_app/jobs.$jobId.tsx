@@ -129,6 +129,12 @@ export const Route = createFileRoute('/_app/jobs/$jobId')({
   component: JobDetail,
 })
 
+function parseTimeMs(value?: string | null): number {
+  if (!value) return 0
+  const ms = Date.parse(String(value))
+  return Number.isNaN(ms) ? 0 : ms
+}
+
 function getCompanyLogoSrc(company: unknown): string | undefined {
   const c = company as
     | {
@@ -666,15 +672,16 @@ function JobView({ job }: { job: RepairJob }) {
 
   const previousStatus = React.useMemo<JobStatus | null>(() => {
     if (!Array.isArray(job.history) || job.history.length === 0) return null
-    for (let i = job.history.length - 1; i >= 0; i--) {
-      const entry = job.history[i]
+    const sorted = [...job.history].sort((a, b) => parseTimeMs(a.at) - parseTimeMs(b.at))
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      const entry = sorted[i]
       if (!entry || entry.note?.startsWith('📞')) continue
       if (entry.from && entry.to === job.status && entry.from !== job.status) {
         return entry.from as JobStatus
       }
     }
-    for (let i = job.history.length - 1; i >= 0; i--) {
-      const entry = job.history[i]
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      const entry = sorted[i]
       if (!entry || entry.note?.startsWith('📞')) continue
       if (entry.from && entry.from !== job.status) {
         return entry.from as JobStatus
@@ -746,11 +753,11 @@ function JobView({ job }: { job: RepairJob }) {
     if (job.status === 'WAITING_APPROVAL' && primaryNextStatus === 'IN_PROGRESS') {
       return 'ลูกค้าอนุมัติ → เริ่มซ่อม'
     }
-    if (primaryNextStatus === 'COMPLETED' && role === 'TECH' && !inPendingReturn) {
+    if (primaryNextStatus === 'COMPLETED' && !isAdmin) {
       return pendingCompletionApproval ? 'รอตรวจรับปิดงาน' : 'ส่งขออนุมัติปิดงาน'
     }
     return getStatusLabel(primaryNextStatus)
-  }, [job.status, primaryNextStatus, role, inPendingReturn, pendingCompletionApproval])
+  }, [job.status, primaryNextStatus, isAdmin, pendingCompletionApproval])
 
   const handleQuickUrgencyChange = async (targetUrgency: Urgency) => {
     setOpenMenu(null)
@@ -758,10 +765,7 @@ function JobView({ job }: { job: RepairJob }) {
     setChangingUrgency(true)
     try {
       const res = await updateJob(job.id, { urgency: targetUrgency })
-      if (!res.ok) {
-        toast.error(res.error)
-        return
-      }
+      if (!res.ok) return
       toast.success(`เปลี่ยนความเร่งด่วนเป็น “${URGENCY_LABEL[targetUrgency]}” แล้ว`)
     } finally {
       setChangingUrgency(false)
@@ -796,10 +800,7 @@ function JobView({ job }: { job: RepairJob }) {
         dest as DomainJobStatus,
         `↩️ ย้อนสถานะกลับจาก “${getStatusLabel(job.status)}” เป็น “${getStatusLabel(dest)}” (${reasonNote})`,
       )
-      if (!res.ok) {
-        toast.error(res.error)
-        return
-      }
+      if (!res.ok) return
       toast.success(`ย้อนสถานะกลับเป็น “${getStatusLabel(dest)}” แล้ว`)
       setRevertDialogOpen(false)
     } finally {
@@ -841,17 +842,11 @@ function JobView({ job }: { job: RepairJob }) {
         const upd = await updateJob(job.id, {
           repairApprovedAt: new Date().toISOString(),
         } as Record<string, unknown>)
-        if (!upd.ok) {
-          toast.error(upd.error)
-          return
-        }
+        if (!upd.ok) return
       }
 
       const res = await changeStatus(job.id, targetStatus as DomainJobStatus)
-      if (!res.ok) {
-        toast.error(res.error)
-        return
-      }
+      if (!res.ok) return
       toast.success(
         approvesRepair
           ? `บันทึกว่าลูกค้าอนุมัติซ่อมแล้ว และเปลี่ยนสถานะเป็น “${getStatusLabel(targetStatus)}”`
@@ -942,19 +937,21 @@ function JobView({ job }: { job: RepairJob }) {
   const quoteVatAmount = quoteVat ? quoteSubtotal * 0.07 : 0
   const quoteGrandTotal = quoteSubtotal + quoteVatAmount
 
-  const historyList =
-    Array.isArray(job.history) && job.history.length > 0
-      ? [...job.history].reverse()
-      : [
-          {
-            id: 'init',
-            from: null,
-            to: job.status,
-            at: job.receivedAt,
-            by: (job as RepairJob & { receivedBy?: string }).receivedBy,
-            note: 'รับแจ้งงานซ่อมเข้าระบบ',
-          },
-        ]
+  const historyList = React.useMemo(() => {
+    if (!Array.isArray(job.history) || job.history.length === 0) {
+      return [
+        {
+          id: 'init',
+          from: null,
+          to: job.status,
+          at: job.receivedAt,
+          by: (job as RepairJob & { receivedBy?: string }).receivedBy,
+          note: 'รับแจ้งงานซ่อมเข้าระบบ',
+        },
+      ]
+    }
+    return [...job.history].sort((a, b) => parseTimeMs(b.at) - parseTimeMs(a.at))
+  }, [job])
 
   const handlePrintField = () => {
     setOpenMenu(null)
@@ -1039,10 +1036,7 @@ function JobView({ job }: { job: RepairJob }) {
         jobId: job.id,
         note: `คืนอะไหล่จากใบงาน ${job.jobNo}`,
       })
-      if (!res.ok) {
-        toast.error(res.error)
-        return
-      }
+      if (!res.ok) return
       toast.success(`คืน ${partName} × ${qty} เข้าสต๊อกแล้ว (คงเหลือ ${res.value.balanceAfter})`)
     } finally {
       setReturningPartIdx(null)
@@ -1233,10 +1227,7 @@ function JobView({ job }: { job: RepairJob }) {
                     Boolean(changingStatusTo) ||
                     isClosing ||
                     revertingStatus ||
-                    (primaryNextStatus === 'COMPLETED' &&
-                      role === 'TECH' &&
-                      !inPendingReturn &&
-                      pendingCompletionApproval)
+                    (primaryNextStatus === 'COMPLETED' && !isAdmin && pendingCompletionApproval)
                   }
                   onClick={() => void handleQuickStatusChange(primaryNextStatus)}
                   className={cn(
@@ -1297,15 +1288,13 @@ function JobView({ job }: { job: RepairJob }) {
                               className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2.5 text-left text-xs font-medium transition-colors hover:bg-muted sm:py-2"
                             >
                               <span className="font-semibold">
-                                {s === 'COMPLETED' && role === 'TECH' && !inPendingReturn
-                                  ? 'ส่งขออนุมัติปิดงาน'
-                                  : getStatusLabel(s)}
+                                {s === 'COMPLETED' && !isAdmin ? 'ส่งขออนุมัติปิดงาน' : getStatusLabel(s)}
                               </span>
                               <span className="shrink-0 text-[11px] text-primary">
                                 {s === 'PENDING_RETURN'
                                   ? 'ระบุนัดคืน (ถ้ามี)...'
                                   : s === 'COMPLETED'
-                                    ? role === 'TECH' && !inPendingReturn
+                                    ? !isAdmin
                                       ? 'ส่งตรวจรับ...'
                                       : 'ยืนยันปิดงาน...'
                                     : 'เปลี่ยนทันที →'}
@@ -2478,10 +2467,7 @@ function EditItemsDialog({
                   : {}),
               }
               const res = await updateJob(job.id, payload as Partial<RepairJob>)
-              if (!res.ok) {
-                toast.error(res.error)
-                return
-              }
+              if (!res.ok) return
               toast.success('บันทึกข้อมูลเครื่องซ่อมแล้ว')
               onOpenChange(false)
             } finally {
@@ -2639,16 +2625,10 @@ function PendingReturnDialog({
                 returnAppointmentNote: normalizedReturnNote,
                 return_appointment_note: normalizedReturnNote,
               } as Record<string, unknown>)
-              if (!upd.ok) {
-                toast.error(upd.error)
-                return
-              }
+              if (!upd.ok) return
               const historyNote = `${RETURN_REASON_LABEL[reason]}${note.trim() ? ` · ${note.trim()}` : ''}`
               const res = await changeStatus(job.id, 'PENDING_RETURN' as DomainJobStatus, historyNote)
-              if (!res.ok) {
-                toast.error(res.error)
-                return
-              }
+              if (!res.ok) return
               toast.success(`เปลี่ยนเป็น “รอส่งเครื่องคืน (${RETURN_REASON_LABEL[reason]})” แล้ว`)
               onOpenChange(false)
             } finally {
@@ -2900,10 +2880,7 @@ function CallLogDialog({ job, open, onOpenChange }: { job: RepairJob; open: bool
             setSubmitting(true)
             try {
               const res = await changeStatus(job.id, job.status as DomainJobStatus, `📞 ${trimmed}`)
-              if (!res.ok) {
-                toast.error(res.error)
-                return
-              }
+              if (!res.ok) return
               toast.success('บันทึกประวัติการโทรเรียบร้อยแล้ว')
               setCallNote('')
               onOpenChange(false)
@@ -3038,7 +3015,6 @@ function RepairNotes({ job, items, editable }: { job: RepairJob; items: Normaliz
 
             const res = await updateJob(job.id, payload as Partial<RepairJob>)
             if (res.ok) toast.success('บันทึกผลการซ่อมแล้ว')
-            else toast.error(res.error)
           } finally {
             setSaving(false)
           }
@@ -3128,10 +3104,7 @@ function AssignPanel({ job }: { job: RepairJob }) {
               return
             }
             const res = await assignTechnician(job.id, id)
-            if (!res.ok) {
-              toast.error(res.error)
-              return
-            }
+            if (!res.ok) return
             toast.success(`มอบหมายให้ ${profileName(id)} แล้ว`)
           }}
         >
@@ -3207,10 +3180,7 @@ function EditCustomerDialog({ job, open, onOpenChange }: { job: RepairJob; open:
                 returnAppointmentNote: normalizedReturnNote,
                 return_appointment_note: normalizedReturnNote,
               } as Record<string, unknown>)
-              if (!res.ok) {
-                toast.error(res.error)
-                return
-              }
+              if (!res.ok) return
               toast.success('บันทึกการแก้ไขแล้ว')
               onOpenChange(false)
             } finally {
@@ -3293,8 +3263,7 @@ function CompleteJobDialog({
 }) {
   const { currentUser, changeStatus, updateJob } = useAppStore()
   const [closeNote, setCloseNote] = React.useState('')
-  const isAdmin = currentUser?.role === 'ADMIN'
-  const inPendingReturn = isPendingReturn(job.status)
+  const canCompleteDirectly = currentUser?.role === 'ADMIN'
 
   React.useEffect(() => {
     if (open) {
@@ -3307,13 +3276,13 @@ function CompleteJobDialog({
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>
-            {isAdmin || inPendingReturn ? 'ยืนยันปิดงาน' : 'ส่งคำขอปิดงานเพื่อรอตรวจรับ'} ·{' '}
+            {canCompleteDirectly ? 'ยืนยันปิดงาน' : 'ส่งคำขอปิดงานเพื่อรอตรวจรับ'} ·{' '}
             <JobNo>{job.jobNo}</JobNo>
           </DialogTitle>
           <DialogDescription>
-            {isAdmin || inPendingReturn
+            {canCompleteDirectly
               ? 'อนุมัติปิดใบงานนี้เป็นเสร็จสมบูรณ์ทันที'
-              : 'ระบบจะส่งใบงานเข้าแท็บ "ตรวจรับ / อนุมัติปิดงาน" เพื่อให้ผู้มีสิทธิ์อนุมัติ'}
+              : 'ระบบจะส่งใบงานเข้าแท็บ "ตรวจรับ / อนุมัติปิดงาน" เพื่อให้ผู้ดูแลระบบ (ADMIN) อนุมัติ'}
           </DialogDescription>
         </DialogHeader>
         <form
@@ -3325,27 +3294,21 @@ function CompleteJobDialog({
             try {
               const note =
                 closeNote.trim() ||
-                (isAdmin || inPendingReturn ? 'ปิดงานเรียบร้อย' : 'ช่างส่งขอปิดงานเพื่อรอตรวจรับ')
+                (canCompleteDirectly ? 'ปิดงานเรียบร้อย' : 'ส่งขอปิดงานเพื่อรอตรวจรับ')
 
-              if (!isAdmin && !inPendingReturn) {
+              if (!canCompleteDirectly) {
                 const now = new Date().toISOString()
                 const upd = await updateJob(job.id, {
                   completionRequestedAt: now,
                   completion_requested_at: now,
                 } as Partial<RepairJob>)
-                if (!upd.ok) {
-                  toast.error(upd.error)
-                  return
-                }
+                if (!upd.ok) return
                 const res = await changeStatus(
                   job.id,
                   job.status as DomainJobStatus,
                   `ส่งขออนุมัติปิดงาน: ${note}`,
                 )
-                if (!res.ok) {
-                  toast.error(res.error)
-                  return
-                }
+                if (!res.ok) return
                 toast.success(`ส่งใบงาน ${job.jobNo} เข้าคิวรออนุมัติปิดงานแล้ว`)
                 onOpenChange(false)
                 return
@@ -3355,15 +3318,9 @@ function CompleteJobDialog({
                 completionRequestedAt: null,
                 completion_requested_at: null,
               } as Partial<RepairJob>)
-              if (!upd.ok) {
-                toast.error(upd.error)
-                return
-              }
+              if (!upd.ok) return
               const res = await changeStatus(job.id, 'COMPLETED', note)
-              if (!res.ok) {
-                toast.error(res.error)
-                return
-              }
+              if (!res.ok) return
               toast.success(`ปิดใบงาน ${job.jobNo} เรียบร้อยแล้ว`)
               onOpenChange(false)
             } finally {
@@ -3381,7 +3338,7 @@ function CompleteJobDialog({
             <Button type="submit" disabled={isClosing}>
               {isClosing
                 ? 'กำลังบันทึก...'
-                : isAdmin || inPendingReturn
+                : canCompleteDirectly
                   ? 'ยืนยันปิดงาน'
                   : 'ส่งขออนุมัติปิดงาน'}
             </Button>
@@ -3424,10 +3381,7 @@ function CancelJobDialog({ job, open, onOpenChange }: { job: RepairJob; open: bo
             setSubmitting(true)
             try {
               const res = await changeStatus(job.id, 'CANCELLED', trimmed)
-              if (!res.ok) {
-                toast.error(res.error)
-                return
-              }
+              if (!res.ok) return
               toast.success('ยกเลิกใบงานแล้ว')
               onOpenChange(false)
             } finally {
@@ -3483,10 +3437,7 @@ function IssuePartDialog({ job, open, onOpenChange }: { job: RepairJob; open: bo
             setSubmitting(true)
             try {
               const res = await moveStock({ partId, type: 'OUT', qty, jobId: job.id })
-              if (!res.ok) {
-                toast.error(res.error)
-                return
-              }
+              if (!res.ok) return
               toast.success(`เบิก ${item?.name} × ${qty} แล้ว`)
               setPartId('')
               setQty(1)
