@@ -379,7 +379,6 @@ export function allowedNextStatuses(currentStatus: JobStatus): JobStatus[] {
       ]
     case 'IN_PROGRESS':
       return [
-        'SCHEDULED',
         'WAITING_PARTS',
         'WAITING_APPROVAL',
         'PENDING_COMPLETION',
@@ -389,7 +388,6 @@ export function allowedNextStatuses(currentStatus: JobStatus): JobStatus[] {
       ]
     case 'WAITING_PARTS':
       return [
-        'SCHEDULED',
         'IN_PROGRESS',
         'WAITING_APPROVAL',
         'PENDING_RETURN',
@@ -440,8 +438,8 @@ export function isOverdue(dueDate?: string, status?: JobStatus): boolean {
 }
 
 /**
- * 🟢 ฟังก์ชันเจเนอเรตเลขที่ใบงานซ่อม (Job No.)
- * โครงสร้าง: SS-YYMM-XXX (เช่น SS-6911-001)
+- 🟢 ฟังก์ชันเจเนอเรตเลขที่ใบงานซ่อม (Job No.)
+- โครงสร้าง: SS-YYMM-XXX (เช่น SS-6911-001)
  */
 export function generateJobNo(existingJobs: Job[]): string {
   const now = new Date()
