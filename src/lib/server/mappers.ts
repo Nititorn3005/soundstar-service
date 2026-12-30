@@ -23,6 +23,12 @@ const cleanNote = (v: unknown) => {
   return s && s !== '-' ? s : undefined
 }
 
+function parseTimestamp(v: unknown): number {
+  if (!v) return Number.MAX_SAFE_INTEGER
+  const ms = Date.parse(String(v))
+  return Number.isNaN(ms) ? Number.MAX_SAFE_INTEGER : ms
+}
+
 function toReturnReason(v: unknown): ReturnReason | undefined {
   const s = String(v ?? '').trim().toUpperCase()
   if (s === 'REPAIR_DONE' || s === 'COMPLETED') return 'REPAIR_DONE'
@@ -127,7 +133,7 @@ export function toTransactions(rows: Row[], items: Row[]): InventoryTx[] {
     const d = delta(r)
     const after = balance.get(r.item_id) ?? 0
     balance.set(r.item_id, after - d)
-    const note = str(r.note) || undefined
+    const note = str(r.note ?? r.reason ?? r.reference) || undefined
     return {
       id: r.id,
       at: r.created_at,
@@ -137,7 +143,7 @@ export function toTransactions(rows: Row[], items: Row[]): InventoryTx[] {
       balanceAfter: after,
       by: r.created_by,
       jobId: str(r.job_id),
-      reference: type === 'IN' ? note : undefined,
+      reference: type === 'IN' ? note : str(r.reference) || undefined,
       reason: type === 'IN' ? undefined : note,
       reversesId: str(r.reverses_id),
     }
@@ -191,7 +197,11 @@ function mergeJobHistory(r: Row): JobHistory[] {
       seen.add(key)
       return true
     })
-    .sort((a, b) => a.at.localeCompare(b.at))
+    .sort((a, b) => {
+      const diff = parseTimestamp(a.at) - parseTimestamp(b.at)
+      if (diff !== 0) return diff
+      return a.id.localeCompare(b.id)
+    })
 }
 
 function mapJobItems(r: Row, baseBm: { brand: string; model: string }) {
@@ -219,9 +229,8 @@ function mapJobItems(r: Row, baseBm: { brand: string; model: string }) {
   }
 
   const sorted = [...rawItems].sort((a, b) => {
-    const aTime = a.created_at ? Date.parse(String(a.created_at)) : Number.MAX_SAFE_INTEGER
-    const bTime = b.created_at ? Date.parse(String(b.created_at)) : Number.MAX_SAFE_INTEGER
-    if (aTime !== bTime) return aTime - bTime
+    const diff = parseTimestamp(a.created_at) - parseTimestamp(b.created_at)
+    if (diff !== 0) return diff
     return String(a.id ?? '').localeCompare(String(b.id ?? ''))
   })
 
