@@ -67,13 +67,14 @@ const WARRANTY_OPTIONS: ReadonlyArray<{ value: WarrantyStatusChoice; label: stri
 ]
 
 interface ThaiAddressEntry {
-  district: string // ตำบล/แขวง
-  amphoe: string // อำเภอ/เขต
-  province: string // จังหวัด
+  district: string
+  amphoe: string
+  province: string
   zipcode: number | string
 }
 
 interface JobItemState {
+  localId: string
   applianceType: string
   brand: string
   model: string
@@ -93,6 +94,23 @@ interface WarrantyMatch {
 }
 
 type Errors = Partial<Record<'customerName' | 'phone' | 'address' | 'items' | 'photos', string>>
+
+function createItemId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `item-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+function createEmptyItem(): JobItemState {
+  return {
+    localId: createItemId(),
+    applianceType: MACHINE_TYPES[0] || 'เครื่องซักฝาบน',
+    brand: '',
+    model: '',
+    warrantyStatus: 'AUTO',
+    symptom: '',
+  }
+}
 
 function getAllJobSerials(job: RepairJob): string[] {
   const serials = new Set<string>()
@@ -139,7 +157,7 @@ function buildTechLineMessage(params: {
   note?: string
 }): string {
   const { job, items, techName, note } = params
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://soundstar-service-01.netlify.app'
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://soundstar-service-02.netlify.app'
   const jobUrl = `${origin}/jobs/${job.id}`
   const urgencyText = URGENCY_LABEL[job.urgency] || 'ปกติ'
   const apptText = job.appointmentAt ? fmtDateTime(job.appointmentAt) : 'ตามสะดวก / นัดเพิ่ม'
@@ -251,22 +269,10 @@ function NewJob() {
       return
     }
     const found = districts.find((d) => d.district === selectedDistrict)
-    if (found) {
-      setZipcode(String(found.zipcode))
-    } else {
-      setZipcode('')
-    }
+    setZipcode(found ? String(found.zipcode) : '')
   }
 
-  const [items, setItems] = React.useState<JobItemState[]>([
-    {
-      applianceType: MACHINE_TYPES[0] || 'เครื่องซักฝาบน',
-      brand: '',
-      model: '',
-      warrantyStatus: 'AUTO',
-      symptom: '',
-    },
-  ])
+  const [items, setItems] = React.useState<JobItemState[]>(() => [createEmptyItem()])
 
   const warrantyMatches = React.useMemo<WarrantyMatch[]>(() => {
     const cleanPhone = phone.replace(/[-\s]/g, '')
@@ -403,6 +409,7 @@ function NewJob() {
 
   const applyMachineFromHistory = (pastJob: RepairJob) => {
     const newItem: JobItemState = {
+      localId: createItemId(),
       applianceType: pastJob.applianceType || MACHINE_TYPES[0] || 'เครื่องซักฝาบน',
       brand: pastJob.brand || '',
       model: pastJob.model && pastJob.model !== '-' ? pastJob.model : '',
@@ -438,16 +445,7 @@ function NewJob() {
   const isAdmin = currentUser?.role === 'ADMIN'
 
   const handleAddItem = () => {
-    setItems((prev) => [
-      ...prev,
-      {
-        applianceType: MACHINE_TYPES[0] || 'เครื่องซักฝาบน',
-        brand: '',
-        model: '',
-        warrantyStatus: 'AUTO',
-        symptom: '',
-      },
-    ])
+    setItems((prev) => [...prev, createEmptyItem()])
   }
 
   const handleRemoveItem = (index: number) => {
@@ -544,12 +542,7 @@ function NewJob() {
       e.address = 'กรุณาเลือกจังหวัด อำเภอ และตำบล (หรือเลือก "ไม่ทราบข้อมูล / ข้าม")'
     }
 
-    let hasItemError = false
-    items.forEach((item) => {
-      if (!item.brand.trim() || !item.symptom.trim()) {
-        hasItemError = true
-      }
-    })
+    const hasItemError = items.some((item) => !item.brand.trim() || !item.symptom.trim())
     if (hasItemError) {
       e.items = 'กรุณากรอกยี่ห้อ และอาการเสีย ของเครื่องแจ้งซ่อมให้ครบถ้วน'
     }
@@ -766,9 +759,9 @@ function NewJob() {
                     พบประวัติลูกค้าเดิมในระบบ ({matchingCustomers.length} รายการ) — คลิกเพื่อดึงข้อมูลอัตโนมัติ
                   </div>
                   <div className="grid gap-2">
-                    {matchingCustomers.map((entry, idx) => (
+                    {matchingCustomers.map((entry) => (
                       <div
-                        key={idx}
+                        key={`${entry.customerName}-${entry.phone}`}
                         className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200/80 bg-white px-3 py-2"
                       >
                         <div>
@@ -1004,7 +997,7 @@ function NewJob() {
                   isValidModelEntry(item.applianceType, item.brand, item.model) && !exactMatchModel
 
                 return (
-                  <div key={index} className="py-4 first:pt-0 last:pb-0">
+                  <div key={item.localId} className="py-4 first:pt-0 last:pb-0">
                     <div className="mb-3 flex items-center justify-between">
                       <span className="rounded-md bg-secondary px-2.5 py-1 text-xs font-semibold text-secondary-foreground">
                         เครื่องที่ {index + 1}
@@ -1023,9 +1016,9 @@ function NewJob() {
                     </div>
 
                     <div className="grid gap-4 sm:grid-cols-2">
-                      <Field label="ประเภทเครื่อง" htmlFor={`type-${index}`} required>
+                      <Field label="ประเภทเครื่อง" htmlFor={`type-${item.localId}`} required>
                         <select
-                          id={`type-${index}`}
+                          id={`type-${item.localId}`}
                           className="native-select"
                           value={item.applianceType}
                           onChange={(e) => handleItemChange(index, 'applianceType', e.target.value)}
@@ -1036,32 +1029,32 @@ function NewJob() {
                         </select>
                       </Field>
 
-                      <Field label="ยี่ห้อ" htmlFor={`brand-${index}`} required>
+                      <Field label="ยี่ห้อ" htmlFor={`brand-${item.localId}`} required>
                         <Input
-                          id={`brand-${index}`}
-                          list={`brands-${index}`}
+                          id={`brand-${item.localId}`}
+                          list={`brands-${item.localId}`}
                           className="h-11"
                           value={item.brand}
                           onChange={(e) => handleItemChange(index, 'brand', e.target.value)}
                         />
-                        <datalist id={`brands-${index}`}>
+                        <datalist id={`brands-${item.localId}`}>
                           {brandSuggestions.map((b) => (
                             <option key={b} value={b} />
                           ))}
                         </datalist>
                       </Field>
 
-                      <Field label="รุ่น" htmlFor={`model-${index}`} hint="พิมพ์ใหม่หรือเลือกจากระบบได้ (ไม่บังคับกรอก)">
+                      <Field label="รุ่น" htmlFor={`model-${item.localId}`} hint="พิมพ์ใหม่หรือเลือกจากระบบได้ (ไม่บังคับกรอก)">
                         <div className="space-y-2">
                           <Input
-                            id={`model-${index}`}
-                            list={`models-${index}`}
+                            id={`model-${item.localId}`}
+                            list={`models-${item.localId}`}
                             className="h-11 font-ticket"
                             placeholder="ไม่ทราบรุ่นเว้นว่างได้"
                             value={item.model}
                             onChange={(e) => handleItemChange(index, 'model', e.target.value)}
                           />
-                          <datalist id={`models-${index}`}>
+                          <datalist id={`models-${item.localId}`}>
                             {uniqueModelNames.map((m) => (
                               <option key={m} value={m} />
                             ))}
@@ -1120,9 +1113,9 @@ function NewJob() {
                         </div>
                       </Field>
 
-                      <Field label="หมายเลขเครื่อง" htmlFor={`serial-${index}`} hint="ถ้ามี (ระบบเช็กประกัน 30 วันอัตโนมัติ)">
+                      <Field label="หมายเลขเครื่อง" htmlFor={`serial-${item.localId}`} hint="ถ้ามี (ระบบเช็กประกัน 30 วันอัตโนมัติ)">
                         <Input
-                          id={`serial-${index}`}
+                          id={`serial-${item.localId}`}
                           className="h-11 font-ticket"
                           value={item.serialNumber || ''}
                           onChange={(e) => handleItemChange(index, 'serialNumber', e.target.value)}
@@ -1156,9 +1149,9 @@ function NewJob() {
                       )}
 
                       <div className="grid gap-4 sm:col-span-2 sm:grid-cols-2">
-                        <Field label="วันที่ซื้อ" htmlFor={`purchaseDate-${index}`} hint="ถ้ามี / ไม่บังคับกรอก">
+                        <Field label="วันที่ซื้อ" htmlFor={`purchaseDate-${item.localId}`} hint="ถ้ามี / ไม่บังคับกรอก">
                           <Input
-                            id={`purchaseDate-${index}`}
+                            id={`purchaseDate-${item.localId}`}
                             type="date"
                             className="h-11"
                             value={item.purchaseDate || ''}
@@ -1166,9 +1159,9 @@ function NewJob() {
                           />
                         </Field>
 
-                        <Field label="สถานะการรับประกัน" htmlFor={`warrantyStatus-${index}`} hint="เลือกได้แม้ไม่ทราบวันที่ซื้อ">
+                        <Field label="สถานะการรับประกัน" htmlFor={`warrantyStatus-${item.localId}`} hint="เลือกได้แม้ไม่ทราบวันที่ซื้อ">
                           <select
-                            id={`warrantyStatus-${index}`}
+                            id={`warrantyStatus-${item.localId}`}
                             className="native-select"
                             value={item.warrantyStatus || 'AUTO'}
                             onChange={(e) =>
@@ -1184,18 +1177,18 @@ function NewJob() {
                         </Field>
                       </div>
 
-                      <Field label="อาการเสีย" htmlFor={`symptom-${index}`} required className="sm:col-span-2">
+                      <Field label="อาการเสีย" htmlFor={`symptom-${item.localId}`} required className="sm:col-span-2">
                         <Input
-                          id={`symptom-${index}`}
+                          id={`symptom-${item.localId}`}
                           className="h-11"
                           value={item.symptom}
                           onChange={(e) => handleItemChange(index, 'symptom', e.target.value)}
                         />
                       </Field>
 
-                      <Field label="รายละเอียดเพิ่มเติม" htmlFor={`details-${index}`} className="sm:col-span-2">
+                      <Field label="รายละเอียดเพิ่มเติม" htmlFor={`details-${item.localId}`} className="sm:col-span-2">
                         <Textarea
-                          id={`details-${index}`}
+                          id={`details-${item.localId}`}
                           rows={2}
                           value={item.details || ''}
                           onChange={(e) => handleItemChange(index, 'details', e.target.value)}
@@ -1244,7 +1237,7 @@ function NewJob() {
             {photos.length > 0 && (
               <ul className="mt-3 flex flex-wrap gap-2">
                 {photos.map((p, i) => (
-                  <li key={i} className="flex items-center gap-2 rounded-lg bg-secondary px-2.5 py-1.5 text-xs">
+                  <li key={`${p.name}-${p.size}-${i}`} className="flex items-center gap-2 rounded-lg bg-secondary px-2.5 py-1.5 text-xs">
                     <span className="max-w-40 truncate">{p.name}</span>
                     <button type="button" aria-label={`ลบ ${p.name}`} onClick={() => setPhotos((xs) => xs.filter((_, j) => j !== i))}>
                       <X className="size-3.5" />
