@@ -2246,10 +2246,8 @@ function JobView({ job }: { job: RepairJob }) {
                   {Array.from({ length: Math.max(2, 5 - (job.parts || []).length) }).map((_, idx) => {
                     const rowNo = (job.parts || []).length + idx + 1
                     return (
-                      <tr key={`blank-part-${idx}`} className="break-inside-avoid">
-                        <td className="border border-black text-center" style={{ padding: 'var(--p-line-pt, 11px) 4px' }}>
-                          {rowNo}
-                        </td>
+                      <tr key={`blank-part-${idx}`} className="h-6 break-inside-avoid">
+                        <td className="border border-black text-center">{rowNo}</td>
                         <td className="border border-black" />
                         <td className="border border-black" />
                         <td className="border border-black" />
@@ -2279,18 +2277,30 @@ function JobView({ job }: { job: RepairJob }) {
                           </div>
                         </th>
                         <td className="w-[74%] break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
-                          <p>
-                            ผลการตรวจสอบ:{' '}
-                            {it.diagnosis || <span className="text-neutral-400">..................................................</span>}
-                          </p>
-                          <p className="mt-1">
-                            วิธีแก้ไข:{' '}
-                            {it.resolution || <span className="text-neutral-400">..................................................</span>}
-                          </p>
-                          <p className="mt-1">
-                            ผลการซ่อม:{' '}
-                            {it.result || <span className="text-neutral-400">..................................................</span>}
-                          </p>
+                          <div className="flex items-end gap-1.5">
+                            <span className="shrink-0">ผลการตรวจสอบ:</span>
+                            {it.diagnosis ? (
+                              <span>{it.diagnosis}</span>
+                            ) : (
+                              <span className="mb-0.5 block h-3.5 flex-1 border-b border-dotted border-neutral-400" />
+                            )}
+                          </div>
+                          <div className="mt-1 flex items-end gap-1.5">
+                            <span className="shrink-0">วิธีแก้ไข:</span>
+                            {it.resolution ? (
+                              <span>{it.resolution}</span>
+                            ) : (
+                              <span className="mb-0.5 block h-3.5 flex-1 border-b border-dotted border-neutral-400" />
+                            )}
+                          </div>
+                          <div className="mt-1 flex items-end gap-1.5">
+                            <span className="shrink-0">ผลการซ่อม:</span>
+                            {it.result ? (
+                              <span>{it.result}</span>
+                            ) : (
+                              <span className="mb-0.5 block h-3.5 flex-1 border-b border-dotted border-neutral-400" />
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -2305,7 +2315,7 @@ function JobView({ job }: { job: RepairJob }) {
                         </th>
                         <td className="w-[78%] break-words border border-black" style={{ padding: 'var(--p-cell-y, 6px) 8px' }}>
                           {job.diagnosis || (
-                            <span className="text-neutral-400">....................................................................</span>
+                            <span className="block h-4 w-full border-b border-dotted border-neutral-400" />
                           )}
                         </td>
                       </tr>
@@ -2318,7 +2328,7 @@ function JobView({ job }: { job: RepairJob }) {
                         </th>
                         <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 6px) 8px' }}>
                           {job.resolution || (
-                            <span className="text-neutral-400">....................................................................</span>
+                            <span className="block h-4 w-full border-b border-dotted border-neutral-400" />
                           )}
                         </td>
                       </tr>
@@ -2331,7 +2341,7 @@ function JobView({ job }: { job: RepairJob }) {
                         </th>
                         <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 6px) 8px' }}>
                           {job.result || (
-                            <span className="text-neutral-400">....................................................................</span>
+                            <span className="block h-4 w-full border-b border-dotted border-neutral-400" />
                           )}
                         </td>
                       </tr>
