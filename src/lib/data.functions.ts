@@ -35,7 +35,7 @@ const dbError = "บันทึกข้อมูลไม่สำเร็จ
 const OWNER_USERNAME = "nititorn01";
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const ALL_JOB_STATUSES = new Set([
+const JOB_STATUS_VALUES = [
   "RECEIVED",
   "WAITING_ASSIGN",
   "ASSIGNED",
@@ -43,10 +43,11 @@ const ALL_JOB_STATUSES = new Set([
   "IN_PROGRESS",
   "WAITING_PARTS",
   "WAITING_APPROVAL",
+  "PENDING_COMPLETION",
   "PENDING_RETURN",
   "COMPLETED",
   "CANCELLED",
-]);
+] as const;
 
 function normalizeNullableDateTime(value: string | null | undefined): string | null {
   if (value == null) return null;
@@ -655,18 +656,7 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
   .validator(
     z.object({
       id: z.string().uuid(),
-      to: z.enum([
-        "RECEIVED",
-        "WAITING_ASSIGN",
-        "ASSIGNED",
-        "SCHEDULED",
-        "IN_PROGRESS",
-        "WAITING_PARTS",
-        "WAITING_APPROVAL",
-        "PENDING_RETURN",
-        "COMPLETED",
-        "CANCELLED",
-      ]),
+      to: z.enum(JOB_STATUS_VALUES),
       note: z.string().max(1000).nullish(),
     }),
   )
@@ -712,6 +702,15 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
         );
       }
 
+      const isBlockedScheduledReturn =
+        (job.status === "IN_PROGRESS" || job.status === "WAITING_PARTS") &&
+        data.to === "SCHEDULED";
+      if (isBlockedScheduledReturn) {
+        return fail(
+          "ไม่สามารถเปลี่ยนจากกำลังซ่อมหรือรออะไหล่กลับเป็นนัดหมายแล้วได้",
+        );
+      }
+
       const isNoteOnlyLog = data.to === job.status && Boolean(data.note?.trim());
       const visitedStatuses = new Set<string>(
         (Array.isArray(job.history) ? job.history : [])
@@ -719,6 +718,11 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
           .filter((s): s is string => Boolean(s)),
       );
       const isClosedJob = job.status === "CANCELLED";
+      const isAdminRevertFromPendingReturn =
+        leavingPendingReturn &&
+        data.to !== "COMPLETED" &&
+        data.to !== "CANCELLED" &&
+        canRevertFromPendingReturn(profile.role);
       const isRevertToPrevious =
         !isClosedJob &&
         data.to !== job.status &&
@@ -738,16 +742,11 @@ export const changeRepairJobStatus = createServerFn({ method: "POST" })
         ) => string[]
       )(job.status, profile.role);
 
-      const canPickAnyStatus =
-        profile.role === "ADMIN" ||
-        profile.role === "FRONT" ||
-        (profile.role === "TECH" && job.technicianId === profile.id);
-
       if (
         !isNoteOnlyLog &&
         !isRevertToPrevious &&
-        !nextAllowed.includes(data.to) &&
-        !(canPickAnyStatus && ALL_JOB_STATUSES.has(data.to))
+        !isAdminRevertFromPendingReturn &&
+        !nextAllowed.includes(data.to)
       ) {
         return fail("ไม่สามารถเปลี่ยนเป็นสถานะนี้ได้");
       }
@@ -854,6 +853,7 @@ export const moveInventoryStock = createServerFn({ method: "POST" })
       jobId: z.string().uuid().nullish(),
       reference: z.string().max(200).nullish(),
       reason: z.string().max(1000).nullish(),
+      note: z.string().max(1000).nullish(),
     }),
   )
   .handler(async ({ data }): Promise<Result<InventoryTx>> => {
@@ -861,8 +861,12 @@ export const moveInventoryStock = createServerFn({ method: "POST" })
       const viewer = await viewerWithRole();
       const { profile } = viewer;
       if (profile.role === "FRONT") return fail("ไม่มีสิทธิ์จัดการสต๊อก");
-      if (profile.role === "TECH" && (data.type !== "OUT" || !data.jobId))
-        return fail("ช่างเบิกอะไหล่ได้เท่านั้นและต้องระบุใบงาน");
+      if (
+        profile.role === "TECH" &&
+        ((data.type !== "OUT" && data.type !== "IN") || !data.jobId)
+      ) {
+        return fail("ช่างเบิกหรือคืนอะไหล่ได้เฉพาะรายการที่ระบุใบงานเท่านั้น");
+      }
 
       const admin = supabaseAdmin();
       const { data: item } = await admin
@@ -894,7 +898,7 @@ export const moveInventoryStock = createServerFn({ method: "POST" })
           qty: data.qty,
           job_id: data.jobId ?? null,
           reference: data.reference ?? null,
-          reason: data.reason ?? null,
+          reason: data.reason ?? data.note ?? null,
           created_by: profile.id,
         })
         .select()
