@@ -1939,41 +1939,45 @@ function JobView({ job }: { job: RepairJob }) {
         <table className="w-full table-fixed border-collapse border-b-2 border-black">
           <tbody>
             <tr>
-              <td className="w-[62%] pr-3 align-top" style={{ paddingBottom: 'var(--p-pad, 7px)' }}>
-                <div className="flex items-start gap-2.5">
+              <td className="w-[58%] pr-3 align-top" style={{ paddingBottom: 'var(--p-pad, 7px)' }}>
+                <div className="flex items-start gap-3">
                   {companyLogoSrc && (
                     <img
                       src={companyLogoSrc}
                       alt={company.nameTh || 'โลโก้บริษัท'}
-                      style={{ height: 'var(--p-logo-h, 46px)' }}
-                      className="w-auto shrink-0 object-contain"
+                      style={{ height: 'var(--p-logo-h, 48px)' }}
+                      className="max-w-[76px] w-auto shrink-0 object-contain"
                       onError={(e) => {
                         e.currentTarget.style.display = 'none'
                       }}
                     />
                   )}
-                  <div className="min-w-0">
-                    <h1 className="text-[1.22em] font-bold tracking-tight">{company.nameTh}</h1>
-                    {company.nameEn && <p className="text-[0.85em] text-neutral-700">{company.nameEn}</p>}
-                    <p className="text-[0.9em] text-neutral-800">{company.address || '-'}</p>
-                    <p className="text-[0.9em] text-neutral-800">
+                  <div className="min-w-0 leading-snug">
+                    <h1 className="text-[1.18em] font-bold tracking-tight">{company.nameTh}</h1>
+                    {company.nameEn && <p className="text-[0.82em] text-neutral-700">{company.nameEn}</p>}
+                    <p className="mt-0.5 text-[0.86em] text-neutral-800">{company.address || '-'}</p>
+                    <p className="text-[0.84em] text-neutral-800">
                       โทร: {company.phone || company.phones || '-'}
-                      {company.taxId ? ` | เลขประจำตัวผู้เสียภาษี: ${company.taxId}` : ''}
                     </p>
+                    {company.taxId && (
+                      <p className="text-[0.84em] text-neutral-800">
+                        เลขประจำตัวผู้เสียภาษี: <span className="font-ticket">{company.taxId}</span>
+                      </p>
+                    )}
                   </div>
                 </div>
               </td>
               <td
-                className="w-[38%] border border-black text-right align-top"
-                style={{ padding: 'var(--p-cell-y, 4px) 8px' }}
+                className="w-[42%] border border-black text-right align-top"
+                style={{ padding: 'var(--p-cell-y, 5px) 10px' }}
               >
-                <p className="text-[1.02em] font-bold">
+                <p className="text-[1em] font-bold">
                   {activePrintMode === 'QUOTE' ? 'ใบเสนอราคาซ่อม / QUOTATION' : 'ใบปฏิบัติงานซ่อมหน้างาน / JOB SHEET'}
                 </p>
-                <p className="font-ticket text-[1em] font-semibold">
+                <p className="mt-1 font-ticket text-[1.02em] font-semibold">
                   เลขที่: {activePrintMode === 'QUOTE' ? `QT-${job.jobNo}` : job.jobNo}
                 </p>
-                <p className="text-[0.85em]">รับแจ้ง: {fmtDateTime(job.receivedAt)}</p>
+                <p className="mt-0.5 text-[0.86em] text-neutral-800">รับแจ้ง: {fmtDateTime(job.receivedAt)}</p>
               </td>
             </tr>
           </tbody>
@@ -2275,9 +2279,18 @@ function JobView({ job }: { job: RepairJob }) {
                           </div>
                         </th>
                         <td className="w-[74%] break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
-                          <p>ผลการตรวจสอบ: {it.diagnosis || '________________________________________'}</p>
-                          <p className="mt-1">วิธีแก้ไข: {it.resolution || '________________________________________'}</p>
-                          <p className="mt-1">ผลการซ่อม: {it.result || '________________________________________'}</p>
+                          <p>
+                            ผลการตรวจสอบ:{' '}
+                            {it.diagnosis || <span className="text-neutral-400">..................................................</span>}
+                          </p>
+                          <p className="mt-1">
+                            วิธีแก้ไข:{' '}
+                            {it.resolution || <span className="text-neutral-400">..................................................</span>}
+                          </p>
+                          <p className="mt-1">
+                            ผลการซ่อม:{' '}
+                            {it.result || <span className="text-neutral-400">..................................................</span>}
+                          </p>
                         </td>
                       </tr>
                     ))
@@ -2286,34 +2299,40 @@ function JobView({ job }: { job: RepairJob }) {
                       <tr className="break-inside-avoid">
                         <th
                           className="w-[22%] border border-black bg-neutral-100 text-left font-semibold"
-                          style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+                          style={{ padding: 'var(--p-cell-y, 5px) 8px' }}
                         >
                           ผลการตรวจสอบ
                         </th>
-                        <td className="w-[78%] break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
-                          {job.diagnosis || '____________________________________________________________'}
+                        <td className="w-[78%] break-words border border-black" style={{ padding: 'var(--p-cell-y, 6px) 8px' }}>
+                          {job.diagnosis || (
+                            <span className="text-neutral-400">....................................................................</span>
+                          )}
                         </td>
                       </tr>
                       <tr className="break-inside-avoid">
                         <th
                           className="border border-black bg-neutral-100 text-left font-semibold"
-                          style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+                          style={{ padding: 'var(--p-cell-y, 5px) 8px' }}
                         >
                           วิธีแก้ไข
                         </th>
-                        <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
-                          {job.resolution || '____________________________________________________________'}
+                        <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 6px) 8px' }}>
+                          {job.resolution || (
+                            <span className="text-neutral-400">....................................................................</span>
+                          )}
                         </td>
                       </tr>
                       <tr className="break-inside-avoid">
                         <th
                           className="border border-black bg-neutral-100 text-left font-semibold"
-                          style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+                          style={{ padding: 'var(--p-cell-y, 5px) 8px' }}
                         >
                           ผลการซ่อม
                         </th>
-                        <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
-                          {job.result || '____________________________________________________________'}
+                        <td className="break-words border border-black" style={{ padding: 'var(--p-cell-y, 6px) 8px' }}>
+                          {job.result || (
+                            <span className="text-neutral-400">....................................................................</span>
+                          )}
                         </td>
                       </tr>
                     </>
@@ -2321,15 +2340,17 @@ function JobView({ job }: { job: RepairJob }) {
                   <tr className="break-inside-avoid">
                     <th
                       className="border border-black bg-neutral-100 text-left font-semibold"
-                      style={{ padding: 'var(--p-cell-y, 4px) 6px' }}
+                      style={{ padding: 'var(--p-cell-y, 5px) 8px' }}
                     >
                       สรุปสถานะ / ประกัน
                     </th>
-                    <td className="border border-black text-[0.9em]" style={{ padding: 'var(--p-cell-y, 4px) 6px' }}>
-                      <span className="mr-4">☐ ซ่อมสำเร็จ / ทดสอบผ่าน</span>
-                      <span className="mr-4">☐ รออะไหล่เพิ่มเติม</span>
-                      <span className="mr-4">☐ ลูกค้าไม่อนุมัติซ่อม</span>
-                      <span>☐ รับประกันงานซ่อม 30 วัน</span>
+                    <td className="border border-black text-[0.88em]" style={{ padding: 'var(--p-cell-y, 5px) 8px' }}>
+                      <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+                        <span>☐ ซ่อมสำเร็จ / ทดสอบผ่าน</span>
+                        <span>☐ รออะไหล่เพิ่มเติม</span>
+                        <span>☐ ลูกค้าไม่อนุมัติซ่อม</span>
+                        <span>☐ รับประกันงานซ่อม 30 วัน</span>
+                      </div>
                     </td>
                   </tr>
                 </tbody>
@@ -3456,3 +3477,4 @@ function IssuePartDialog({ job, open, onOpenChange }: { job: RepairJob; open: bo
     </Dialog>
   )
 }
+```[cite: 2, 3]
