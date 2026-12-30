@@ -5,6 +5,7 @@ import {
   allowedNextStatuses,
   canRevertFromPendingReturn,
   generateJobNo,
+  type ApplianceModel,
   type InventoryItem,
   type InventoryTx,
   type Profile,
@@ -82,6 +83,116 @@ function sortJobItems<T extends { created_at?: unknown; id?: unknown }>(
   });
 }
 
+const IGNORED_MODEL_VALUES = new Set(["", "-", "—", "ไม่ทราบ"]);
+
+function normalizeModelKey(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+function escapeLike(value: string): string {
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/%/g, "\\%")
+    .replace(/_/g, "\\_");
+}
+
+function toApplianceModel(r: Row): ApplianceModel {
+  return {
+    id: String(r.id),
+    applianceType: String(r.appliance_type ?? ""),
+    brand: String(r.brand ?? ""),
+    model: String(r.model ?? ""),
+    isActive: Boolean(r.is_active ?? true),
+    createdAt: r.created_at ? String(r.created_at) : undefined,
+  };
+}
+
+async function findExistingApplianceModel(
+  admin: ReturnType<typeof supabaseAdmin>,
+  applianceType: string,
+  brand: string,
+  model: string,
+): Promise<Row | null> {
+  const targetType = normalizeModelKey(applianceType);
+  const targetBrand = normalizeModelKey(brand);
+  const targetModel = normalizeModelKey(model);
+
+  const { data: candidates, error } = await admin
+    .from("appliance_models")
+    .select("*")
+    .ilike("appliance_type", escapeLike(applianceType))
+    .ilike("brand", escapeLike(brand))
+    .ilike("model", escapeLike(model))
+    .limit(10);
+
+  if (!error && Array.isArray(candidates)) {
+    const exact = (candidates as Row[]).find(
+      (r) =>
+        normalizeModelKey(String(r.appliance_type ?? "")) === targetType &&
+        normalizeModelKey(String(r.brand ?? "")) === targetBrand &&
+        normalizeModelKey(String(r.model ?? "")) === targetModel,
+    );
+    if (exact) return exact;
+  }
+
+  const { data: allRows, error: allErr } = await admin
+    .from("appliance_models")
+    .select("*");
+  if (allErr || !Array.isArray(allRows)) return null;
+
+  return (
+    (allRows as Row[]).find(
+      (r) =>
+        normalizeModelKey(String(r.appliance_type ?? "")) === targetType &&
+        normalizeModelKey(String(r.brand ?? "")) === targetBrand &&
+        normalizeModelKey(String(r.model ?? "")) === targetModel,
+    ) ?? null
+  );
+}
+
+async function autoSaveApplianceModels(
+  admin: ReturnType<typeof supabaseAdmin>,
+  profileId: string,
+  entries: Array<{
+    applianceType?: string | null;
+    brand?: string | null;
+    model?: string | null;
+  }>,
+): Promise<void> {
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const applianceType = (entry.applianceType ?? "").trim();
+    const brand = (entry.brand ?? "").trim();
+    const model = (entry.model ?? "").trim();
+    if (
+      IGNORED_MODEL_VALUES.has(applianceType) ||
+      IGNORED_MODEL_VALUES.has(brand) ||
+      IGNORED_MODEL_VALUES.has(model)
+    ) {
+      continue;
+    }
+
+    const key = `${normalizeModelKey(applianceType)}\u0000${normalizeModelKey(brand)}\u0000${normalizeModelKey(model)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    try {
+      const { error } = await admin.from("appliance_models").insert({
+        appliance_type: applianceType,
+        brand,
+        model,
+        is_active: true,
+        created_by: profileId,
+      });
+      if (error && error.code !== "23505") {
+        console.error("[autoSaveApplianceModels] insert error:", error);
+      }
+    } catch (error) {
+      console.error("[autoSaveApplianceModels] catch:", error);
+    }
+  }
+}
+
 async function viewerWithRole(roles?: Role[]) {
   const viewer = await requireViewer();
   if (roles && !roles.includes(viewer.profile.role))
@@ -125,40 +236,52 @@ export const getAppData = createServerFn({ method: "GET" }).handler(
   async () => {
     const { profile } = await viewerWithRole();
     const admin = supabaseAdmin();
-    const [companyResult, profilesResult, jobsResult, itemsResult, txResult] =
-      await Promise.all([
-        admin
-          .from("companies")
-          .select("*")
-          .order("created_at")
-          .limit(1)
-          .maybeSingle(),
-        admin
-          .from("profiles")
-          .select("*")
-          .is("deleted_at", null)
-          .order("full_name"),
-        admin
-          .from("repair_jobs")
-          .select(
-            "*, repair_job_history(*), repair_job_photos(id), repair_job_items(*)",
-          )
-          .order("created_at", {
-            foreignTable: "repair_job_items",
-            ascending: true,
-          })
-          .is("deleted_at", null)
-          .order("created_at", { ascending: false }),
-        admin
-          .from("inventory_items")
-          .select("*")
-          .is("deleted_at", null)
-          .order("code"),
-        admin
-          .from("inventory_transactions")
-          .select("*")
-          .order("created_at", { ascending: false }),
-      ]);
+    const [
+      companyResult,
+      profilesResult,
+      jobsResult,
+      itemsResult,
+      txResult,
+      modelsResult,
+    ] = await Promise.all([
+      admin
+        .from("companies")
+        .select("*")
+        .order("created_at")
+        .limit(1)
+        .maybeSingle(),
+      admin
+        .from("profiles")
+        .select("*")
+        .is("deleted_at", null)
+        .order("full_name"),
+      admin
+        .from("repair_jobs")
+        .select(
+          "*, repair_job_history(*), repair_job_photos(id), repair_job_items(*)",
+        )
+        .order("created_at", {
+          foreignTable: "repair_job_items",
+          ascending: true,
+        })
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false }),
+      admin
+        .from("inventory_items")
+        .select("*")
+        .is("deleted_at", null)
+        .order("code"),
+      admin
+        .from("inventory_transactions")
+        .select("*")
+        .order("created_at", { ascending: false }),
+      admin
+        .from("appliance_models")
+        .select("*")
+        .eq("is_active", true)
+        .order("brand")
+        .order("model"),
+    ]);
 
     const queryErrors = [
       companyResult.error && ["companies", companyResult.error],
@@ -166,6 +289,7 @@ export const getAppData = createServerFn({ method: "GET" }).handler(
       jobsResult.error && ["repair_jobs", jobsResult.error],
       itemsResult.error && ["inventory_items", itemsResult.error],
       txResult.error && ["inventory_transactions", txResult.error],
+      modelsResult.error && ["appliance_models", modelsResult.error],
     ].filter(Boolean) as Array<[string, unknown]>;
 
     if (queryErrors.length > 0) {
@@ -218,6 +342,10 @@ export const getAppData = createServerFn({ method: "GET" }).handler(
       );
     });
 
+    const applianceModels: ApplianceModel[] = (modelsResult.data ?? []).map(
+      (r) => toApplianceModel(r as Row),
+    );
+
     return {
       currentUser,
       company: toCompany(companyResult.data),
@@ -225,6 +353,7 @@ export const getAppData = createServerFn({ method: "GET" }).handler(
       jobs,
       inventory: items,
       transactions,
+      applianceModels,
     };
   },
 );
@@ -360,6 +489,19 @@ export const createRepairJob = createServerFn({ method: "POST" })
           console.error("[createRepairJob] itemInsertErr:", itemInsertErr);
           return fail(itemInsertErr.message || dbError);
         }
+        await autoSaveApplianceModels(
+          admin,
+          profile.id,
+          itemRows.map((row) => ({
+            applianceType: row.appliance_type,
+            brand: row.brand,
+            model: row.model,
+          })),
+        );
+      } else {
+        await autoSaveApplianceModels(admin, profile.id, [
+          { applianceType, brand, model },
+        ]);
       }
 
       const job = await loadJob(createdJob.id);
@@ -515,6 +657,12 @@ export const updateRepairJob = createServerFn({ method: "POST" })
         dbPatch.return_reason = returnReason;
       }
 
+      const modelEntriesToSave: Array<{
+        applianceType?: string | null;
+        brand?: string | null;
+        model?: string | null;
+      }> = [];
+
       if (Array.isArray(data.patch.items) && data.patch.items.length > 0) {
         const normalizedItems = data.patch.items.map((it) => ({
           id: it.id,
@@ -606,6 +754,24 @@ export const updateRepairJob = createServerFn({ method: "POST" })
             .insert(toInsert);
           if (insErr) return fail(insErr.message || dbError);
         }
+
+        for (const item of normalizedItems) {
+          modelEntriesToSave.push({
+            applianceType: item.applianceType,
+            brand: item.brand,
+            model: item.model,
+          });
+        }
+      } else if (
+        data.patch.machineType !== undefined ||
+        data.patch.brand !== undefined ||
+        data.patch.model !== undefined
+      ) {
+        modelEntriesToSave.push({
+          applianceType: data.patch.machineType ?? current.machineType ?? "",
+          brand: data.patch.brand ?? current.brand ?? "",
+          model: data.patch.model ?? current.model ?? "",
+        });
       }
 
       if (
@@ -642,6 +808,10 @@ export const updateRepairJob = createServerFn({ method: "POST" })
           .update(dbPatch)
           .eq("id", data.id);
         if (error) return fail(error.message || dbError);
+      }
+
+      if (modelEntriesToSave.length > 0) {
+        await autoSaveApplianceModels(admin, profile.id, modelEntriesToSave);
       }
 
       return { ok: true, value: undefined };
@@ -977,6 +1147,80 @@ export const saveInventoryItem = createServerFn({ method: "POST" })
         ? fail(error.message || dbError)
         : { ok: true, value: undefined };
     } catch (error) {
+      return fail(error instanceof Error ? error.message : dbError);
+    }
+  });
+
+const applianceModelSchema = z.object({
+  applianceType: z.string().trim().min(1).max(120),
+  brand: z.string().trim().min(1).max(120),
+  model: z.string().trim().min(1).max(120),
+});
+
+export const saveApplianceModel = createServerFn({ method: "POST" })
+  .validator(applianceModelSchema)
+  .handler(async ({ data }): Promise<Result<ApplianceModel>> => {
+    try {
+      const { profile } = await viewerWithRole();
+      const admin = supabaseAdmin();
+      const applianceType = data.applianceType.trim();
+      const brand = data.brand.trim();
+      const model = data.model.trim();
+
+      if (
+        IGNORED_MODEL_VALUES.has(applianceType) ||
+        IGNORED_MODEL_VALUES.has(brand) ||
+        IGNORED_MODEL_VALUES.has(model)
+      ) {
+        return fail("กรุณาระบุประเภทเครื่อง ยี่ห้อ และรุ่นให้ถูกต้อง");
+      }
+
+      const { data: inserted, error: insErr } = await admin
+        .from("appliance_models")
+        .insert({
+          appliance_type: applianceType,
+          brand,
+          model,
+          is_active: true,
+          created_by: profile.id,
+        })
+        .select("*")
+        .single();
+
+      if (!insErr && inserted) {
+        return { ok: true, value: toApplianceModel(inserted as Row) };
+      }
+
+      if (insErr?.code === "23505") {
+        const existing = await findExistingApplianceModel(
+          admin,
+          applianceType,
+          brand,
+          model,
+        );
+        if (!existing) {
+          return fail("รุ่นนี้มีอยู่ในระบบแล้ว แต่ไม่สามารถดึงข้อมูลได้");
+        }
+        if (existing.is_active === false) {
+          const { data: restored, error: updErr } = await admin
+            .from("appliance_models")
+            .update({ is_active: true })
+            .eq("id", String(existing.id))
+            .select("*")
+            .single();
+          if (updErr || !restored) {
+            console.error("[saveApplianceModel] restore error:", updErr);
+            return fail(updErr?.message || dbError);
+          }
+          return { ok: true, value: toApplianceModel(restored as Row) };
+        }
+        return { ok: true, value: toApplianceModel(existing) };
+      }
+
+      console.error("[saveApplianceModel] insert error:", insErr);
+      return fail(insErr?.message || dbError);
+    } catch (error) {
+      console.error("[saveApplianceModel] catch:", error);
       return fail(error instanceof Error ? error.message : dbError);
     }
   });
